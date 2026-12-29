@@ -1,4 +1,4 @@
-import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser
+import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time
 import shared
 from pathlib import Path
 import tkinter as tk
@@ -15,7 +15,19 @@ CATALOG = ROOT/'catalog.json'
 RATE = 48000
 BLOCK = 960
 KEYS = '1234567890qwertyuiopasdfghjklzxcvbnm'
-COLORS = ['#ff4d6d','#e7ac48','#40cba8','#59a6ff','#b67cff','#ef8049']
+COLORS = ['#ff69c6','#ffdf66','#40e3c0','#59a6ff','#b992ff','#ff975f']
+def pad_color(row):
+    name=row['label'].lower();category=row['category'].lower()
+    if 'slip' in name or any(w in name for w in ('impact','bonk','thud','fall','crash')):return '#ffdf66'
+    if any(w in name for w in ('fart','diarrhea','diarrhoea','toot','poop','shit','plumbing','sputter')) or category=='toilet':return '#ff69c6'
+    if category=='sci-fi':return '#a98cff'
+    if category=='cartoon':return '#40e3c0'
+    if category=='nature':return '#59c6ff'
+    if category=='reactions':return '#ffdf66'
+    return COLORS[sum(map(ord,row['label']))%len(COLORS)]
+def shade(hexcolor,amount):
+    rgb=[int(hexcolor[i:i+2],16) for i in (1,3,5)]
+    return '#'+''.join(f'{max(0,min(255,int(x*amount))):02x}' for x in rgb)
 BG = '#0a0a10'
 PANEL = '#15151e'
 TEXT = '#f4f0f5'
@@ -255,16 +267,18 @@ class Board:
             for k,limit in [('mic_gain',3),('pad_gain',1),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
-        self.route='off';self.padwidgets={};self.current=None
-        root.title('Soundboard');root.geometry('1160x775');root.minsize(820,580);root.configure(bg=BG)
+        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None
+        root.title('Discord Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
         style.map('TCombobox',fieldbackground=[('readonly','#20202b')],foreground=[('readonly',TEXT)],selectbackground=[('readonly','#20202b')],selectforeground=[('readonly',TEXT)])
+        try:root.iconbitmap(str(BUNDLE/'assets'/'soundboard.ico'))
+        except tk.TclError:pass
         root.option_add('*TCombobox*Listbox.background','#20202b')
         root.option_add('*TCombobox*Listbox.foreground',TEXT)
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
-        tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
+        tk.Label(title,text='DISCORD SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
         tk.Label(title,text='PERSONAL AUDIO  •  LIVE MIXER  /  01',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
@@ -312,7 +326,7 @@ class Board:
         self.canvas.pack(side='left',fill='both',expand=True);self.canvas.configure(yscrollcommand=scroll.set)
         self.grid=tk.Frame(self.canvas,bg=BG);self.win=self.canvas.create_window((0,0),window=self.grid,anchor='nw')
         self.grid.bind('<Configure>',lambda e:self.canvas.configure(scrollregion=self.canvas.bbox('all')))
-        self.canvas.bind('<Configure>',lambda e:self.canvas.itemconfigure(self.win,width=e.width))
+        self.canvas.bind('<Configure>',self.resize_pads)
         self.canvas.bind_all('<MouseWheel>',self.wheel)
         root.bind('<KeyPress>',self.key)
         root.protocol('WM_DELETE_WINDOW',self.close)
@@ -356,7 +370,7 @@ class Board:
         except Exception as e:
             self.route='off';self.status.config(text='●  AUDIO ERROR',fg='#ff4d6d');messagebox.showerror('Audio setup',str(e));return False
     def disconnect(self):
-        self.mix.stop();self.route='off';self.status.config(text='●  OFFLINE',fg=MUTED)
+        self.mix.stop();self.pending_pad=None;self.flash_until=0;self.paint_states();self.route='off';self.status.config(text='●  OFFLINE',fg=MUTED)
         self.hint.config(text='Disconnected. Click a pad to preview, or start live mic.')
     def mute(self):
         self.mix.muted=not self.mix.muted
@@ -364,26 +378,75 @@ class Board:
         self.mutebtn.config(text='UNMUTE MIC' if self.mix.muted else 'MUTE MIC',bg='#bd294a' if self.mix.muted else '#2a2a38')
     def wheel(self,e):
         self.canvas.yview_scroll(-int(e.delta/120),'units')
+    def resize_pads(self,e):
+        self.canvas.itemconfigure(self.win,width=e.width)
+        cols=max(5,min(8,e.width//123))
+        size=max(86,(e.width-cols*8-8)//cols)
+        if (cols,size)!=(self.pad_cols,self.pad_size):
+            self.pad_cols=cols;self.pad_size=size
+            if self.resize_job:self.root.after_cancel(self.resize_job)
+            self.resize_job=self.root.after(100,self.draw)
     def draw(self):
+        self.resize_job=None
         for child in self.grid.winfo_children():child.destroy()
-        self.padwidgets={}; cols=6
-        for c in range(cols):self.grid.columnconfigure(c,weight=1,uniform='pad')
+        self.padwidgets={}; cols=self.pad_cols;s=self.pad_size
+        for c in range(8):self.grid.columnconfigure(c,weight=1 if c<cols else 0,uniform='pad' if c<cols else '')
         for i,row in enumerate(self.rows):
-            ident=row['id'];color=COLORS[sum(map(ord,row['category']))%len(COLORS)]
-            frame=tk.Frame(self.grid,bg=color,padx=1,pady=1);frame.grid(row=i//cols,column=i%cols,padx=4,pady=4,sticky='nsew')
-            inner=tk.Frame(frame,bg='#1c1b29',height=92);inner.pack(fill='both',expand=True);inner.pack_propagate(False)
-            tag=tk.Label(inner,text=f'{i+1:02}   /   {KEYS[i].upper() if i<len(KEYS) else "PAD"}',font=('Consolas',9,'bold'),fg=color,bg='#1c1b29')
-            tag.pack(anchor='w',padx=9,pady=(7,0))
-            label=tk.Label(inner,text=row['label'],font=('Bahnschrift',12,'bold'),fg=TEXT,bg='#1c1b29',wraplength=135,justify='left')
-            label.pack(anchor='w',padx=9,pady=(4,1))
-            foot=tk.Label(inner,text=f'{row["seconds"]:.1f}s  •  {row["category"].upper()}',font=('Consolas',8),fg=MUTED,bg='#1c1b29');foot.pack(anchor='w',padx=9,side='bottom',pady=(0,5))
-            for w in (frame,inner,tag,label,foot):
-                w.config(cursor='hand2');w.bind('<Button-1>',lambda e,r=row:self.hit(r));w.bind('<Button-3>',lambda e,r=row:self.context(e,r))
-            self.padwidgets[ident]=(frame,inner,tag,label,foot,color)
+            ident=row['id'];color=pad_color(row)
+            cv=tk.Canvas(self.grid,width=s,height=s,bg='#0d0d15',highlightthickness=0,cursor='hand2')
+            cv.grid(row=i//cols,column=i%cols,padx=4,pady=4,sticky='n')
+            cv.create_rectangle(2,3,s-2,s-2,fill='#05050b',outline='#242533',width=2,tags='shadow')
+            cv.create_polygon(8,3,s-8,3,s-3,8,s-3,s-8,s-8,s-3,8,s-3,3,s-8,3,8,
+                              fill='#262735',outline='#3b3d50',width=2,tags='rim')
+            cv.create_rectangle(8,8,s-8,s-10,fill='#20212e',outline='#2c2d3b',width=1,tags='face')
+            cv.create_line(11,11,s-11,11,fill='#46485a',width=2,tags='bevel')
+            cv.create_line(11,s-12,s-11,s-12,fill='#0b0b15',width=2,tags='bottom')
+            cv.create_rectangle(s-24,17,s-13,23,fill='#353646',outline='',tags='led')
+            shortcut=KEYS[i].upper() if i<len(KEYS) else 'PAD'
+            cv.create_text(14,20,text=f'{i+1:02}   {shortcut}',font=('Consolas',9,'bold'),fill='#a8a8bc',anchor='w',tags='hotkey')
+            cv.create_text(s/2,s*.52,text=(row['label'] if len(row['label'])<=42 else row['label'][:39]+'...'),font=('Bahnschrift',max(10,min(14,s//10)),'bold'),fill='#dadbe9',width=s-21,justify='center',tags='label')
+            cv.create_text(s/2,s-23,text=f'{row["seconds"]:.1f}s',font=('Consolas',8),fill='#818399',tags='duration')
+            cv.bind('<Button-1>',lambda e,r=row:self.hit(r))
+            cv.bind('<Button-3>',lambda e,r=row:self.context(e,r))
+            self.padwidgets[ident]=(cv,color,None)
         self.count.config(text=f'{len(self.rows):02} PADS  /  BANK A')
+        self.paint_states()
+    def paint_pad(self,ident,active,flash=False):
+        if ident not in self.padwidgets:return
+        cv,color,old=self.padwidgets[ident]
+        state=(active,flash)
+        if state==old:return
+        self.padwidgets[ident]=(cv,color,state)
+        if active:
+            cv.itemconfigure('rim',fill=shade(color,.48),outline=color,width=3)
+            cv.itemconfigure('face',fill=shade(color,1.0 if flash==1 else .72) if flash else shade(color,.32),outline=color)
+            cv.itemconfigure('led',fill='#ffffff' if flash else color)
+            cv.itemconfigure('bevel',fill='#ffffff' if flash else color)
+            cv.itemconfigure('label',fill='#111018' if flash else '#ffffff')
+            cv.itemconfigure('hotkey',fill='#111018' if flash else '#f9f7fd')
+            cv.itemconfigure('duration',fill='#111018' if flash else '#f9f7fd')
+        else:
+            cv.itemconfigure('rim',fill='#262735',outline='#3b3d50',width=2)
+            cv.itemconfigure('face',fill='#20212e',outline='#2c2d3b')
+            cv.itemconfigure('led',fill='#353646')
+            cv.itemconfigure('bevel',fill='#46485a')
+            cv.itemconfigure('label',fill='#dadbe9')
+            cv.itemconfigure('hotkey',fill='#a8a8bc')
+            cv.itemconfigure('duration',fill='#818399')
+    def paint_states(self):
+        now=time.monotonic()
+        active=self.mix.active_id
+        if self.pending_pad is not None:
+            if active==self.pending_pad:self.pending_pad=None
+            elif now-self.pending_at<.16:active=self.pending_pad
+            else:self.pending_pad=None
+        for ident in self.padwidgets:
+            self.paint_pad(ident,ident==active,(1+self.flash_seq%2) if ident==active and now<self.flash_until else 0)
     def hit(self,row):
         if self.route=='off' and not self.activate(False):return
         ident=row['id']
+        self.pending_pad=ident;self.pending_at=time.monotonic();self.flash_until=self.pending_at+.16;self.flash_seq+=1
+        self.paint_states();self.root.update_idletasks()
         try:
             if ident not in self.buffers:
                 self.buffers[ident]=load_clip(CLIPS/(ident+'.wav'))
@@ -391,9 +454,12 @@ class Board:
                     old=next(k for k in self.buffers if k!=ident);self.buffers.pop(old)
 
             self.mix.play(ident,self.buffers[ident]);self.hint.config(text='NOW PLAYING  /  '+row['label'])
-        except Exception as e:messagebox.showerror('Pad',str(e))
+        except Exception as e:
+            self.pending_pad=None;self.flash_until=0;self.paint_states();messagebox.showerror('Pad',str(e))
     def stop_pads(self):
-        self.mix.stop_pads();self.hint.config(text='Pads stopped. Mic routing unchanged.')
+        self.mix.stop_pads();self.pending_pad=None;self.flash_until=0
+        for ident in self.padwidgets:self.paint_pad(ident,False)
+        self.hint.config(text='Pads stopped. Mic routing unchanged.')
     def context(self,event,row):
         m=tk.Menu(self.root,tearoff=False,bg=PANEL,fg=TEXT)
         m.add_command(label='Rename pad',command=lambda:self.rename(row))
@@ -422,22 +488,25 @@ class Board:
     def update_shared(self):
         self.update_btn.config(state='disabled');self.hint.config(text='Checking approved sound pack...')
         def worker():
+            clips=[];release=None;errors=[]
             try:clips=shared.fetch_shared({p.stem.removeprefix("shared_") for p in CLIPS.glob("shared_*.wav")})
-            except Exception as exc:
-                detail=str(exc)
-                self.root.after(0,lambda:self.update_failed(detail));return
-            self.root.after(0,lambda:self.finish_update(clips))
+            except Exception as exc:errors.append('Sound pack: '+str(exc))
+            try:release=shared.check_release()
+            except Exception as exc:errors.append('App release: '+str(exc))
+            self.root.after(0,lambda:self.finish_update(clips,release,errors))
         threading.Thread(target=worker,daemon=True).start()
-    def finish_update(self,clips):
+    def finish_update(self,clips,release,errors):
         try:
             count=shared.install_clips(self.rows,CLIPS,clips);save_catalog(self.rows);self.draw()
-            self.hint.config(text=f'Update complete: {count} new approved sounds.')
+            self.hint.config(text=f'Update check complete: {count} new sounds.' + (' Some checks unavailable.' if errors else ''))
+            if release:
+                version,link=release
+                if messagebox.askyesno('Discord Soundboard update',f'Discord Soundboard {version} is available. Open the official GitHub release to download the new setup? Your personal library is preserved.'):
+                    webbrowser.open(link)
+            elif errors:messagebox.showwarning('Update check incomplete','\n'.join(errors))
+            else:messagebox.showinfo('Soundboard updates',f'You are up to date. {count} new starter sounds added.')
         except Exception as e:messagebox.showerror('Update failed',str(e))
         finally:self.update_btn.config(state='normal')
-    def update_failed(self,detail):
-        self.update_btn.config(state='normal')
-        self.hint.config(text='Update unavailable. Personal pads still work.')
-        messagebox.showerror('Update unavailable',detail)
     def key(self,e):
         if isinstance(e.widget,(tk.Entry,ttk.Combobox,tk.Scale)):return
         if e.keysym=='Escape':self.stop_pads();return
@@ -446,16 +515,11 @@ class Board:
             i=KEYS.index(k)
             if i<len(self.rows):self.hit(self.rows[i]);return 'break'
     def tick(self):
-        active=self.mix.active_id
-        for ident,ws in self.padwidgets.items():
-            frame,inner,tag,label,foot,color=ws
-            c='#49334b' if ident==active else '#1c1b29'
-            if inner.cget('bg')!=c:
-                for w in (inner,tag,label,foot):w.config(bg=c)
+        self.paint_states()
         self.meter.coords(self.meterfill,0,0,min(90,self.mix.level*110),18)
         if self.mix.error:
             err=self.mix.error;self.disconnect();self.mix.error='';self.hint.config(text='Audio stopped: '+err)
-        self.root.after(50,self.tick)
+        self.root.after(25,self.tick)
     def close(self):
         try:
             p=ROOT/'levels.json';p.write_text(json.dumps({k:getattr(self.mix,k) for k in ('mic_gain','pad_gain','master')}))

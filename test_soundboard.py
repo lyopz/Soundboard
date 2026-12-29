@@ -40,5 +40,23 @@ with tempfile.TemporaryDirectory() as temp:
     import tkinter as tk
     root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==25
     assert b.outs
+    from types import SimpleNamespace
+    slip=b.rows[deck.KEYS.index('t')]
+    slip['label']='Slip SFX'
+    pink=b.rows[0];pink['label']='Girl Diarrhea Explosive'
+    b.draw();b.route='preview'  # no output or microphone stream is opened
+    assert deck.pad_color(slip)=='#ffdf66' and deck.pad_color(pink)=='#ff69c6'
+    b.key(SimpleNamespace(widget=root,keysym='t'))
+    old=b.padwidgets[slip['id']][2];assert old[0] and old[1]
+    assert sum(bool(v[2][0]) for v in b.padwidgets.values())==1
+    b.mix.render(deck.BLOCK);b.paint_states()
+    assert b.mix.active_id==slip['id']
+    b.key(SimpleNamespace(widget=root,keysym='t'))
+    new=b.padwidgets[slip['id']][2];assert new[0] and new[1]!=old[1]
+    b.mix.render(deck.BLOCK);b.paint_states()
+    b.hit(pink);assert b.padwidgets[pink['id']][2][0] and not b.padwidgets[slip['id']][2][0]
+    b.mix.render(deck.BLOCK);b.paint_states()
+    while b.mix.active_id:b.mix.render(deck.BLOCK)
+    b.paint_states();assert not any(v[2][0] for v in b.padwidgets.values())
     b.close()
-print('Passed: 26 clips; local trim; removal persistence; remote hash validation; all 11 voice presets; UI; no capture or transmission.')
+print('Passed: 26 clips; local trim; removal persistence; remote hash validation; all 11 voice presets; square pad UI; T-hotkey, repeat flash, one active pad, yellow/pink colors, playback-end reset; no capture or transmission.')

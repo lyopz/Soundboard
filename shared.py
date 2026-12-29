@@ -4,6 +4,7 @@ from pathlib import Path
 
 REPO = 'lyopz/Soundboard'
 BRANCH = 'main'
+VERSION=(1,0,1)
 RATE=48000
 MAX_BYTES=1_500_000
 MAX_CLIPS=500
@@ -18,6 +19,17 @@ def download(url,limit):
         data=r.read(limit+1)
     if len(data)>limit:raise ValueError('Remote file exceeds size limit')
     return data
+
+def check_release():
+    url='https://api.github.com/repos/lyopz/Soundboard/releases/latest'
+    d=json.loads(download(url,500000))
+    version=d.get('tag_name','')
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+',version):return None
+    latest=tuple(int(x) for x in version[1:].split('.'))
+    link=d.get('html_url','')
+    if link!='https://github.com/'+REPO+'/releases/tag/'+version:return None
+    if latest>VERSION:return version,link
+    return None
 
 def validate_wav(data):
     if not isinstance(data,bytes) or not 44<=len(data)<=MAX_BYTES:raise ValueError('Invalid audio size')
