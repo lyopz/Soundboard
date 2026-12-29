@@ -563,7 +563,8 @@ if __name__=='__main__':
     import ctypes
     k=ctypes.WinDLL('kernel32',use_last_error=True)
     k.CreateMutexW.restype=ctypes.c_void_p
-    mutex=k.CreateMutexW(None,False,'Local\\SOUNDBOARD_SINGLE_INSTANCE')
+    mutex_name='Local\\SOUNDBOARD_SELFTEST_SINGLE_INSTANCE' if '--self-test' in sys.argv else 'Local\\SOUNDBOARD_SINGLE_INSTANCE'
+    mutex=k.CreateMutexW(None,False,mutex_name)
     if ctypes.get_last_error()==183:sys.exit(0)
     root=tk.Tk()
     board=Board(root)
