@@ -99,7 +99,7 @@ class Mixer:
         self.clip=None;self.pos=0;self.active_id=None
         self.mic_gain=1.25; self.pad_gain=.35; self.master=.95; self.muted=False
         self.effect='Clean'; self.phase=0; self.delay=np.zeros(14400,np.float32);self.delay_pos=0
-        self.pitchbuf=np.zeros(8192,np.float32);self.pitchpos=0;self.pitchphase=0.;self.level=0.;self.input=None;self.output=None;self.monitor=None;self.live=False;self.error=''
+        self.pitchbuf=np.zeros(8192,np.float32);self.pitchpos=0;self.pitchphase=0.;self.podium_state=np.zeros((3,2),np.float64);self.podium_gain=1.;self.level=0.;self.input=None;self.output=None;self.monitor=None;self.live=False;self.error=''
         self.monitor_enabled=True;self.monitorq=queue.Queue(maxsize=5);self.monitor_error=''
     def receive(self,indata,frames,time,status):
         if self.muted:return
@@ -126,7 +126,36 @@ class Mixer:
         self.pitchphase=(self.pitchphase+n*(1-ratio)/2400)%1
         self.pitchpos=(self.pitchpos+n)%size
         return y.astype(np.float32)
+    def podium_filter(self,x,index,kind,freq,q=.707,gain=0.):
+        w=2*np.pi*freq/RATE;c=np.cos(w);sn=np.sin(w);alpha=sn/(2*q)
+        if kind=='highpass':
+            b0=(1+c)/2;b1=-(1+c);b2=b0;a0=1+alpha;a1=-2*c;a2=1-alpha
+        elif kind=='lowpass':
+            b0=(1-c)/2;b1=1-c;b2=b0;a0=1+alpha;a1=-2*c;a2=1-alpha
+        else:
+            A=10**(gain/40);b0=1+alpha*A;b1=-2*c;b2=1-alpha*A;a0=1+alpha/A;a1=-2*c;a2=1-alpha/A
+        b0,b1,b2,a1,a2=(k/a0 for k in (b0,b1,b2,a1,a2));z1,z2=self.podium_state[index]
+        out=np.empty(len(x),np.float32)
+        for i,v in enumerate(x):
+            y=b0*v+z1;z1=b1*v-a1*y+z2;z2=b2*v-a2*y;out[i]=y
+        self.podium_state[index]=(z1,z2)
+        return out
+    def podium(self,x):
+        # Generic warm radio/podium baritone. No voice samples, no speaker model.
+        y=self.pitch(x,.91)
+        y=self.podium_filter(y,0,'highpass',72)
+        y=self.podium_filter(y,1,'peak',170,.85,3.)
+        y=self.podium_filter(y,2,'lowpass',7200)
+        rms=float(np.sqrt(np.mean(y*y))) if len(y) else 0.
+        threshold=.12;ratio=2.8
+        desired=1. if rms<=threshold else (threshold/rms)**(1-1/ratio)
+        # Fast attack, slower release and ramp between blocks to avoid clicks.
+        old=self.podium_gain
+        self.podium_gain=old+(desired-old)*(.70 if desired<old else .14)
+        gains=np.linspace(old,self.podium_gain,len(y),dtype=np.float32)
+        return (np.tanh(y*gains*1.2)*.82).astype(np.float32)
     def fx(self,x):
+        if self.effect=='Podium':return self.podium(x)
         if self.effect=='Masked Hero':
             return np.tanh(self.pitch(x,.73)*2)*.53
         if self.effect=='Demon':
@@ -234,7 +263,7 @@ class Mixer:
         self.monitorq=queue.Queue(maxsize=5)
         self.clip=None;self.active_id=None
         self.commands=queue.SimpleQueue();self.micq=queue.Queue(maxsize=6)
-        self.delay.fill(0);self.delay_pos=0;self.pitchbuf.fill(0);self.pitchpos=0;self.pitchphase=0.
+        self.delay.fill(0);self.delay_pos=0;self.pitchbuf.fill(0);self.pitchpos=0;self.pitchphase=0.;self.podium_state.fill(0);self.podium_gain=1.
         self.level=0.
     def play(self,ident,x):
         self.commands.put(('play',ident,x))
@@ -302,7 +331,7 @@ class Board:
         ef=tk.Frame(mixbar,bg=PANEL);ef.pack(side='left',padx=10)
         self.text(ef,'VOICE FX',MUTED).pack(anchor='w')
         self.effect=tk.StringVar(value='Clean')
-        cb=ttk.Combobox(ef,textvariable=self.effect,state='readonly',width=12,values=['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice']);cb.pack()
+        cb=ttk.Combobox(ef,textvariable=self.effect,state='readonly',width=12,values=['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice','Podium']);cb.pack()
         cb.bind('<<ComboboxSelected>>',lambda _:setattr(self.mix,'effect',self.effect.get()))
         self.mutebtn=self.button(ef,'MUTE MIC',self.mute);self.mutebtn.pack(fill='x',pady=(5,0))
         meter=tk.Frame(mixbar,bg=PANEL);meter.pack(side='right',padx=5)
@@ -374,7 +403,7 @@ class Board:
         self.hint.config(text='Disconnected. Click a pad to preview, or start live mic.')
     def mute(self):
         self.mix.muted=not self.mix.muted
-        self.mix.delay.fill(0);self.mix.pitchbuf.fill(0)
+        self.mix.delay.fill(0);self.mix.pitchbuf.fill(0);self.mix.podium_state.fill(0);self.mix.podium_gain=1.
         self.mutebtn.config(text='UNMUTE MIC' if self.mix.muted else 'MUTE MIC',bg='#bd294a' if self.mix.muted else '#2a2a38')
     def wheel(self,e):
         self.canvas.yview_scroll(-int(e.delta/120),'units')

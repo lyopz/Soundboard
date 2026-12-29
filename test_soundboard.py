@@ -24,11 +24,20 @@ with tempfile.TemporaryDirectory() as temp:
     # Every voice effect must render finite, bounded blocks.
     x=np.sin(np.arange(deck.BLOCK)*2*np.pi*220/deck.RATE).astype(np.float32)*.1
     m.live=True
-    for effect in ['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice']:
+    for effect in ['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice','Podium']:
         m.effect=effect
         for _ in range(15):
             m.micq.put_nowait(x);a=m.render(deck.BLOCK)
             assert np.isfinite(a).all() and np.max(np.abs(a))<=.82
+    # Verify Podium alters a mixed-frequency voice-like input, reduces peaks, and stays finite.
+    n=np.arange(deck.BLOCK)
+    src=(.55*np.sin(n*2*np.pi*180/deck.RATE)+.3*np.sin(n*2*np.pi*3000/deck.RATE)).astype(np.float32)
+    m.stop();m.live=True;m.effect='Podium'
+    changed=[]
+    for _ in range(40):
+        fx=m.fx(src);changed.append(fx)
+        assert np.isfinite(fx).all() and np.max(np.abs(fx))<=.82
+    assert not np.allclose(changed[-1],src) and m.podium_gain<1.
     m.muted=True;m.micq.put_nowait(x);assert np.allclose(m.render(deck.BLOCK),0)
     m.stop()
     # Trim a locally imported starter with no playback.
@@ -59,4 +68,4 @@ with tempfile.TemporaryDirectory() as temp:
     while b.mix.active_id:b.mix.render(deck.BLOCK)
     b.paint_states();assert not any(v[2][0] for v in b.padwidgets.values())
     b.close()
-print('Passed: 26 clips; local trim; removal persistence; remote hash validation; all 11 voice presets; square pad UI; T-hotkey, repeat flash, one active pad, yellow/pink colors, playback-end reset; no capture or transmission.')
+print('Passed: 26 clips; local trim; removal persistence; remote hash validation; all 12 voice presets including Podium compression; square pad UI; T-hotkey, repeat flash, one active pad, yellow/pink colors, playback-end reset; no capture or transmission.')
