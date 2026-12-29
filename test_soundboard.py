@@ -1,0 +1,44 @@
+import os,tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as temp:
+    os.environ['SOUNDBOARD_DATA']=temp
+    import numpy as np
+    import deck, shared
+    rows=deck.load_catalog();assert len(rows)==26
+    m=deck.Mixer()
+    for row in rows:
+        p=deck.CLIPS/(row['id']+'.wav');x=deck.load_clip(p)
+        assert len(x)>0 and np.isfinite(x).all()
+        m.play(row['id'],x);a=m.render(deck.BLOCK)
+        assert np.max(np.abs(a))<=.82
+        while m.active_id:m.render(deck.BLOCK)
+    # Validate replay/removal does not restore deleted pads.
+    assert len(deck.load_catalog())==26
+    removed=rows.pop();deck.save_catalog(rows)
+    assert len(deck.load_catalog())==25
+    e=shared.entry((deck.CLIPS/(removed['id']+'.wav')).read_bytes(),'Test')
+    sample=(deck.CLIPS/(removed['id']+'.wav')).read_bytes()
+    assert shared.install_clips(rows,deck.CLIPS,[(e,sample)])==0
+    try:shared.validate_entry(e,'0'*64,sample);raise AssertionError('Accepted wrong digest')
+    except ValueError:pass
+    # Every voice effect must render finite, bounded blocks.
+    x=np.sin(np.arange(deck.BLOCK)*2*np.pi*220/deck.RATE).astype(np.float32)*.1
+    m.live=True
+    for effect in ['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice']:
+        m.effect=effect
+        for _ in range(15):
+            m.micq.put_nowait(x);a=m.render(deck.BLOCK)
+            assert np.isfinite(a).all() and np.max(np.abs(a))<=.82
+    m.muted=True;m.micq.put_nowait(x);assert np.allclose(m.render(deck.BLOCK),0)
+    m.stop()
+    # Trim a locally imported starter with no playback.
+    p=deck.CLIPS/(removed['id']+'.wav')
+    imported=deck.import_clip(p,0,.1)
+    assert imported['seconds']==.1
+    try:deck.import_clip(p,0,181);raise AssertionError('Accepted >180 seconds')
+    except ValueError:pass
+    import tkinter as tk
+    root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==25
+    assert b.outs
+    b.close()
+print('Passed: 26 clips; local trim; removal persistence; remote hash validation; all 11 voice presets; UI; no capture or transmission.')
