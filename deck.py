@@ -34,15 +34,21 @@ TEXT = '#f4f0f5'
 MUTED = '#9694a8'
 
 def load_catalog():
-    rows = json.loads(CATALOG.read_text(encoding='utf-8-sig')) if CATALOG.exists() else []
-    rows = [x for x in rows if (CLIPS/(x['id']+'.wav')).exists()]
-    starter=BUNDLE/'shared'
-    clips=[]
-    for path in sorted((starter/'entries').glob('*.json')):
+    # An empty catalog is a real user choice, not a signal to reseed sounds.
+    if CATALOG.exists():
+        rows=json.loads(CATALOG.read_text(encoding='utf-8-sig'))
+        return [x for x in rows if (CLIPS/(x['id']+'.wav')).exists()]
+    rows=[]
+    # Existing clips or levels without a catalog are also prior user data.
+    # Never silently rebuild or replace such a library.
+    if not any(CLIPS.iterdir()) and not (ROOT/'levels.json').exists():
+        starter=BUNDLE/'shared'
+        entries=list((starter/'entries').glob('*.json'))
+        if len(entries)!=1:raise ValueError('Release must contain exactly one starter sound')
+        path=entries[0]
         data=(starter/'clips'/(path.stem+'.wav')).read_bytes()
         e=shared.validate_entry(json.loads(path.read_text(encoding='utf-8')),path.stem,data)
-        clips.append((e,data))
-    shared.install_clips(rows,CLIPS,clips)
+        shared.install_clips(rows,CLIPS,[(e,data)])
     save_catalog(rows)
     return rows
 
@@ -515,26 +521,24 @@ class Board:
         self.hint.config(text='Imported audio. Each new pad is limited to 180 seconds and peak-limited.')
         if errors:messagebox.showwarning('Import issues','\n'.join(errors))
     def update_shared(self):
-        self.update_btn.config(state='disabled');self.hint.config(text='Checking approved sound pack...')
+        # App updates only. There is no shared sound pack or remote sound import.
+        self.update_btn.config(state='disabled');self.hint.config(text='Checking for Soundboard updates...')
         def worker():
-            clips=[];release=None;errors=[]
-            try:clips=shared.fetch_shared({p.stem.removeprefix("shared_") for p in CLIPS.glob("shared_*.wav")})
-            except Exception as exc:errors.append('Sound pack: '+str(exc))
             try:release=shared.check_release()
-            except Exception as exc:errors.append('App release: '+str(exc))
-            self.root.after(0,lambda:self.finish_update(clips,release,errors))
+            except Exception as exc:
+                detail=str(exc)
+                self.root.after(0,lambda:self.finish_update(None,detail));return
+            self.root.after(0,lambda:self.finish_update(release,None))
         threading.Thread(target=worker,daemon=True).start()
-    def finish_update(self,clips,release,errors):
+    def finish_update(self,release,error):
         try:
-            count=shared.install_clips(self.rows,CLIPS,clips);save_catalog(self.rows);self.draw()
-            self.hint.config(text=f'Update check complete: {count} new sounds.' + (' Some checks unavailable.' if errors else ''))
+            self.hint.config(text='Update check complete. Your sound library is unchanged.')
             if release:
                 version,link=release
                 if messagebox.askyesno('Soundboard update',f'Soundboard {version} is available. Open the official GitHub release to download the new setup? Your personal library is preserved.'):
                     webbrowser.open(link)
-            elif errors:messagebox.showwarning('Update check incomplete','\n'.join(errors))
-            else:messagebox.showinfo('Soundboard updates',f'You are up to date. {count} new starter sounds added.')
-        except Exception as e:messagebox.showerror('Update failed',str(e))
+            elif error:messagebox.showwarning('Update check incomplete',error)
+            else:messagebox.showinfo('Soundboard updates','You are up to date. Your sound library is unchanged.')
         finally:self.update_btn.config(state='normal')
     def key(self,e):
         if isinstance(e.widget,(tk.Entry,ttk.Combobox,tk.Scale)):return
@@ -565,7 +569,7 @@ if __name__=='__main__':
     board=Board(root)
     if '--self-test' in sys.argv:
         root.withdraw();root.update()
-        assert board.rows and all(load_clip(CLIPS/(row['id']+'.wav')).size for row in board.rows)
+        assert all(load_clip(CLIPS/(row['id']+'.wav')).size for row in board.rows)
         assert board.outs
         board.close();sys.exit(0)
     root.mainloop()

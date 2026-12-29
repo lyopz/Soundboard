@@ -7,16 +7,7 @@ DIR=ROOT/'shared'
 (DIR/'entries').mkdir(exist_ok=True)
 rng=np.random.default_rng(2126)
 rate=48000
-names=[
-("Tiny squeak","cartoon",.30,900),("Rubber duck","cartoon",.42,450),("Goofy slide","cartoon",.65,700),
-("Pop","cartoon",.20,200),("Boing","cartoon",.65,140),("Spring wobble","cartoon",.80,135),
-("Tiny toot","toilet",.4,95),("Big toot","toilet",.75,52),("Wet sputter","toilet",.9,60),
-("Fart with echo","toilet",1.1,48),("Squeaky fart","toilet",.55,100),("Improbable plumbing","toilet",1.1,55),
-("Game over buzz","reactions",.6,80),("Record scratch","reactions",.42,220),("Error beep","reactions",.28,650),
-("Awkward wind","reactions",1.25,120),("Dramatic thud","reactions",.55,44),("Bonk","reactions",.33,132),
-("Space door","sci-fi",.85,600),("Robot chirp","sci-fi",.65,320),("Static burst","sci-fi",.5,100),
-("Reverse whoosh","sci-fi",.7,150),("Laser","sci-fi",.42,900),("Deep rumble","sci-fi",1.3,35),
-("Water splash","nature",.7,120),("Tiny impact","nature",.25,85)]
+names=[("Tiny squeak","cartoon",.30,900)]
 for i,(label,category,sec,f) in enumerate(names):
     t=np.arange(round(sec*rate))/rate
     n=rng.standard_normal(len(t))

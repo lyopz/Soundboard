@@ -6,7 +6,7 @@
 
 ## Download & install
 
-1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.3.zip** (not the source code ZIP).
+1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.4.zip** (not the source code ZIP).
 2. Extract the **whole ZIP** into a folder and double-click **Setup.exe** (or Install.cmd).
 3. Setup copies the app to your profile, creates shortcuts, installs FFmpeg via Windows Package Manager if missing, and downloads the official signed VB-CABLE driver if needed. Approve the vendor administrator prompt and click Install Driver. Restart if requested. Setup never changes your default devices or reboots automatically.
 4. Open **Soundboard** from your Desktop or Start menu. The Windows app is independently produced and not code-signed; verify the release's SHA-256 before installing. The VB-Audio driver is separately signature-checked.
@@ -49,9 +49,9 @@ If the target app follows the Windows default microphone rather than offering a 
 - Adjust independent mic, pad, and master volume. Keep pad volume reasonable.
 - Voice FX: Clean, Radio, Robot, Echo, Cavern, Crunch, Masked Hero, Demon, Alien, High Pitch, Deep Voice, and Podium (generic warm resonant baritone, EQ and compression). Podium is not an imitation or clone of any public figure.
 - Keyboard shortcuts work while the app is focused; Escape stops clips.
-- **UPDATE** checks for approved starter sounds and newer app releases. If a newer app is available, open its official GitHub release and download/run the setup package. No automatic executable download or launch occurs. Your personal pads and volume settings remain untouched.
+- **UPDATE** checks for newer application releases only. If a newer app is available, open its official GitHub release and download/run the setup package. No automatic executable download or launch occurs. Your personal pads and volume settings remain untouched.
 
-26 original synthesized non-musical starter effects ship with Soundboard. Other clips are personal and are not uploaded. Import audio that you are authorized to use. Everyone has their own independent local library.
+A fresh install includes exactly one original synthesized non-musical starter, Tiny squeak. You can remove it permanently, including across updates, or add your own clips. Existing installations retain all their own sounds and settings; upgrading does not add or remove sounds. Other clips are personal and are not uploaded. Import audio that you are authorized to use. Everyone has their own independent local library.
 
 ## Troubleshooting
 
@@ -59,7 +59,7 @@ If the target app follows the Windows default microphone rather than offering a 
 
 ## Privacy & storage
 
-Nothing records or uploads your audio. Personal clips, catalog, and levels live in %LOCALAPPDATA%\Soundboard. Reinstalling does not overwrite these files. UPDATE validates data size, type, and SHA-256 hashes from the repo manifest; never executes remote code. No GitHub credentials are needed. The starter sounds in shared were created for this app.
+Nothing records or uploads your audio. Personal clips, catalog, and levels live in %LOCALAPPDATA%\Soundboard. Reinstalling does not overwrite these files. UPDATE only checks application versions and offers the verified official release page; it does not download sound files or run remote code. No GitHub credentials are needed. The single bundled starter was created for this app.
 
 ## Build from source
 

@@ -1,10 +1,10 @@
-"""Sound-only GitHub exchange. No shared executable or configuration is loaded."""
+"""Local starter validation and official app-release version checking. No remote sound imports."""
 import hashlib, io, json, os, re, wave, urllib.request
 from pathlib import Path
 
 REPO = 'lyopz/Soundboard'
 BRANCH = 'main'
-VERSION=(1,0,3)
+VERSION=(1,0,4)
 RATE=48000
 MAX_BYTES=1_500_000
 MAX_CLIPS=500
@@ -60,20 +60,6 @@ def validate_entry(obj,digest,data):
     e=entry(data,obj['label'],obj['category'])
     if e!=obj:raise ValueError('Invalid metadata')
     return e
-
-def fetch_shared(existing=None):
-    listing=json.loads(download(BASE+'/manifest.json',512000))
-    if not isinstance(listing,list) or len(listing)>MAX_CLIPS:raise ValueError('Shared library exceeds supported size')
-    result=[];seen=set()
-    for obj in listing:
-        digest=obj.get('sha256','')
-        if not HEX.fullmatch(digest) or digest in seen:raise ValueError('Invalid shared digest')
-        seen.add(digest)
-        if existing and digest in existing:continue
-        data=download(BASE+'/clips/'+digest+'.wav',MAX_BYTES)
-        e=validate_entry(obj,digest,data)
-        result.append((e,data))
-    return result
 
 def install_clips(rows,clipdir,clips):
     existing={}
