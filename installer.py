@@ -14,7 +14,7 @@ def install():
     target.mkdir(parents=True,exist_ok=True)
     shutil.copy2(app,target/'Soundboard.exe')
     env=os.environ.copy();env['SOUNDBOARD_EXE']=str(target/'Soundboard.exe')
-    ps("$w=New-Object -ComObject WScript.Shell; foreach($p in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){$s=$w.CreateShortcut((Join-Path $p 'Discord Soundboard.lnk'));$s.TargetPath=$env:SOUNDBOARD_EXE;$s.IconLocation=$env:SOUNDBOARD_EXE+',0';$s.Save()}",env)
+    ps("$w=New-Object -ComObject WScript.Shell; foreach($p in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){$s=$w.CreateShortcut((Join-Path $p 'Soundboard.lnk'));$s.TargetPath=$env:SOUNDBOARD_EXE;$s.IconLocation=$env:SOUNDBOARD_EXE+',0';$s.Save();$old=Join-Path $p 'Discord Soundboard.lnk';if(Test-Path -LiteralPath $old){$o=$w.CreateShortcut($old);if($o.TargetPath -eq $env:SOUNDBOARD_EXE){Remove-Item -LiteralPath $old -Force}}}",env)
     if not shutil.which('ffmpeg') and not (local/'Microsoft'/'WinGet'/'Links'/'ffmpeg.exe').exists():
         if shutil.which('winget'):
             print('Installing FFmpeg for MP3 and other audio imports...',flush=True)
@@ -41,7 +41,7 @@ def install():
             ps('Start-Process -FilePath $env:SOUNDBOARD_DRIVER_PATH -Verb RunAs -Wait',env)
         print('Restart if the vendor installer requests it. Setup never reboots automatically.')
     else:print('VB-CABLE already installed.')
-    print('Installed Discord Soundboard. Open it from Desktop or Start. In Discord select CABLE Output as the Input Device.')
+    print('Installed Soundboard. Open it from Desktop or Start. In your game or voice app select CABLE Output as the microphone. Keep your real headset or speakers as the output.')
     print('Your personal clips and levels remain in Local AppData/Soundboard.')
 if __name__=='__main__':
     try:install()

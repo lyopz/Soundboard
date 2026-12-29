@@ -297,7 +297,7 @@ class Board:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
         self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None
-        root.title('Discord Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
+        root.title('Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
         style.map('TCombobox',fieldbackground=[('readonly','#20202b')],foreground=[('readonly',TEXT)],selectbackground=[('readonly','#20202b')],selectforeground=[('readonly',TEXT)])
@@ -307,7 +307,7 @@ class Board:
         root.option_add('*TCombobox*Listbox.foreground',TEXT)
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
-        tk.Label(title,text='DISCORD SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
+        tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
         tk.Label(title,text='PERSONAL AUDIO  •  LIVE MIXER  /  01',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
@@ -378,7 +378,7 @@ class Board:
     def live(self):
         self.refresh()
         if self.cable is None:
-            messagebox.showwarning('Virtual microphone required','VB-CABLE is not detected. Install the included driver, reboot if requested, then reopen the deck. In Discord select CABLE Output as Input Device.');return False
+            messagebox.showwarning('Virtual microphone required','VB-CABLE is not detected. Install the included driver, reboot if requested, then reopen the deck. In your game or voice app, select CABLE Output as the microphone.');return False
         return self.activate(True)
     def activate(self,live):
         try:
@@ -387,14 +387,14 @@ class Board:
                 if mic is None:raise ValueError('Select your actual microphone')
                 monitor=self.outs.get(self.outvar.get())
                 self.mix.start(self.cable,mic,monitor=monitor)
-                if self.mix.monitor_error:messagebox.showwarning('Monitor output', 'Discord route is live, but local listening failed: '+self.mix.monitor_error)
+                if self.mix.monitor_error:messagebox.showwarning('Monitor output', 'Virtual mic is live, but local listening failed: '+self.mix.monitor_error)
             else:
                 out=self.outs.get(self.outvar.get())
                 if out is None:raise ValueError('Select a headphone or speaker output')
                 self.mix.start(out)
             self.route='live' if live else 'preview'
             self.status.config(text='●  LIVE / CABLE' if live else '●  PREVIEW ONLY',fg='#40cba8' if live else '#59a6ff')
-            self.hint.config(text='LIVE: microphone + pads to Discord • pads only to LISTEN OUT' if live else 'Preview only: microphone is not captured. Click a pad to listen.')
+            self.hint.config(text='LIVE: microphone + pads to virtual mic • pads only to LISTEN OUT' if live else 'Preview only: microphone is not captured. Click a pad to listen.')
             return True
         except Exception as e:
             self.route='off';self.status.config(text='●  AUDIO ERROR',fg='#ff4d6d');messagebox.showerror('Audio setup',str(e));return False
@@ -530,7 +530,7 @@ class Board:
             self.hint.config(text=f'Update check complete: {count} new sounds.' + (' Some checks unavailable.' if errors else ''))
             if release:
                 version,link=release
-                if messagebox.askyesno('Discord Soundboard update',f'Discord Soundboard {version} is available. Open the official GitHub release to download the new setup? Your personal library is preserved.'):
+                if messagebox.askyesno('Soundboard update',f'Soundboard {version} is available. Open the official GitHub release to download the new setup? Your personal library is preserved.'):
                     webbrowser.open(link)
             elif errors:messagebox.showwarning('Update check incomplete','\n'.join(errors))
             else:messagebox.showinfo('Soundboard updates',f'You are up to date. {count} new starter sounds added.')
