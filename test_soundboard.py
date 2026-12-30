@@ -1,11 +1,36 @@
-import os,tempfile,json,io,wave,zipfile,hashlib
+import os,tempfile,json,io,wave,zipfile,hashlib,queue,time
 from pathlib import Path
 from unittest.mock import patch
 from types import SimpleNamespace
 import numpy as np
 with tempfile.TemporaryDirectory() as temp:
     os.environ['SOUNDBOARD_DATA']=temp
-    import deck,shared,updater,tkinter as tk
+    import deck,shared,updater,hotkeys,tkinter as tk
+    class FakeAPI:
+        def __init__(self,blocked=()):
+            self.registered={};self.removed=[];self.attempts=[];self.blocked=set(blocked);self.msgs=queue.Queue()
+        def register(self,ident,mods,vk):
+            self.attempts.append((ident,mods,vk))
+            if vk in self.blocked:return False
+            self.registered[ident]=(mods,vk);return True
+        def unregister(self,ident):
+            self.removed.append(ident);self.registered.pop(ident,None);return True
+        def peek(self):
+            try:return self.msgs.get_nowait()
+            except queue.Empty:return None
+    assert hotkeys.key_spec('Ctrl+Alt+F11')==(hotkeys.MOD_NOREPEAT|3,122)
+    assert hotkeys.prohibited('F12') and hotkeys.prohibited('Alt+F4') and hotkeys.prohibited(hotkeys.EMERGENCY)
+    fail=FakeAPI(blocked=(122,));hm=hotkeys.GlobalHotkeys(lambda:fail)
+    result=hm.start([('A','one')]);assert not result['ok'] and not fail.registered and len(fail.attempts)==1
+    fake=FakeAPI(blocked=(ord('B'),));hm=hotkeys.GlobalHotkeys(lambda:fake)
+    result=hm.start([('A','one'),('B','two'),('F12','bad'),('Alt+F4','bad2'),(hotkeys.EMERGENCY,'bad3')])
+    assert result['ok'] and result['registered']=={'A':'one'} and len(result['skipped'])==4
+    assert len(fake.registered)==2 and all(v[0]&hotkeys.MOD_NOREPEAT for v in fake.registered.values())
+    pad_id=next(i for i in fake.registered if i!=hotkeys.EMERGENCY_ID);fake.msgs.put(pad_id)
+    time.sleep(.04);assert ('pad','one') in list(hm.drain())
+    fake.msgs.put(hotkeys.EMERGENCY_ID);hm.thread.join(1)
+    assert not hm.active and not fake.registered and ('unlock',None) in list(hm.drain())
+    assert hm.stop()
     # Clean installation is completely empty.
     assert deck.load_catalog()==[] and not list(deck.CLIPS.iterdir())
     n=deck.RATE*2
@@ -18,7 +43,7 @@ with tempfile.TemporaryDirectory() as temp:
     root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==0
     with patch.object(deck.messagebox,'showinfo'),patch.object(deck.messagebox,'askyesno',return_value=False):
         b.finish_update(None,None)
-        b.finish_update(dict(version='v1.0.8',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.8',asset=None),None)
+        b.finish_update(dict(version='v1.0.9',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.9',asset=None),None)
     assert deck.load_catalog()==[];b.close()
     def point(name):
         deck.ROOT=Path(temp)/name;deck.ROOT.mkdir()
@@ -80,16 +105,29 @@ with tempfile.TemporaryDirectory() as temp:
     a,n1=fifo.read(300);b,n2=fifo.read(1620)
     assert n1==300 and n2==1620 and np.array_equal(np.r_[a,b],np.arange(1920))
     voice=np.sin(np.arange(deck.BLOCK)*2*np.pi*220/deck.RATE).astype(np.float32)*.1
-    for effect in ['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice','Podium']:
+    for effect in deck.EFFECTS:
         m.effect=effect
         for _ in range(15):
             m.micq.put_nowait(voice);a=m.render(deck.BLOCK)
             assert np.isfinite(a).all() and np.max(np.abs(a))<=.82
+    # Requested profiles are distinct, finite and safe; obsolete options absent.
+    assert deck.EFFECTS==('Clean','Masked Hero','Demon','High Pitch','Deep Voice','Podium','UWU','E-girl','Goth Mommy Milkers')
+    n=np.arange(deck.BLOCK)
+    rich=(.40*np.sin(n*2*np.pi*180/deck.RATE)+.18*np.sin(n*2*np.pi*2400/deck.RATE)).astype(np.float32)
+    outputs=[]
+    for name in ('UWU','E-girl','Goth Mommy Milkers'):
+        m.set_effect(name)
+        for _ in range(24):o=m.fx(rich)
+        assert np.isfinite(o).all() and np.max(np.abs(o))<=.82
+        outputs.append(o.copy())
+    assert all(not np.allclose(outputs[i],outputs[j]) for i in range(3) for j in range(i))
+    m.set_effect('Radio');assert m.effect=='Clean'
     m.stop()
     p=deck.CLIPS/'local_0.wav';r=deck.import_clip(p,0,.1);assert r['seconds']==.1
     try:deck.import_clip(p,0,181);raise AssertionError('Accepted >180 seconds')
     except ValueError:pass
     root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==27
+    assert tuple(b.effectbox.cget('values'))==deck.EFFECTS and int(b.effectbox.cget('width'))>=19
     assert b.outs and abs(b.mix.mic_gain-1.73)<.0001 and abs(b.mix.pad_gain-.08)<.0001
     slip=b.rows[deck.KEYS.index('t')];slip['label']='Slip SFX';pink=b.rows[0];pink['label']='Girl Diarrhea Explosive'
     b.draw();b.route='preview'
@@ -129,6 +167,24 @@ with tempfile.TemporaryDirectory() as temp:
     assert next(r for r in restored if r['id']==slip['id'])['keybind'] is None
     assert len({r['keybind'] for r in restored if r['keybind']})==sum(r['keybind'] is not None for r in restored)
     b.diagnostics();assert any(isinstance(w,tk.Toplevel) for w in root.winfo_children())
+    # UI lock is off each launch; mocked global registration prevents duplicate focused dispatch.
+    assert not b.pad_lock.active and b.lock_keys=={}
+    fake=FakeAPI();b.pad_lock=hotkeys.GlobalHotkeys(lambda:fake)
+    b.assign_keybind(slip,'Ctrl+Shift+F6')
+    with patch.object(deck.messagebox,'askyesno',return_value=True):b.toggle_pad_lock()
+    assert b.pad_lock.active and b.lock_keys['Ctrl+Shift+F6']==slip['id']
+    assert 'PAD LOCK ON' in b.lockbtn.cget('text')
+    b.pending_pad=None
+    assert b.key(SimpleNamespace(widget=root,keysym='F6',keycode=117,state=5))=='break'
+    assert b.pending_pad is None
+    reg=next(i for i,(mods,vk) in fake.registered.items() if vk==117 and mods==(hotkeys.MOD_NOREPEAT|6))
+    fake.msgs.put(reg);time.sleep(.04);b.poll_pad_lock();assert b.pending_pad==slip['id']
+    fake.msgs.put(hotkeys.EMERGENCY_ID);b.pad_lock.thread.join(1);b.poll_pad_lock()
+    assert not b.lock_keys and not fake.registered and 'OFF' in b.lockbtn.cget('text')
+    fake=FakeAPI();b.pad_lock=hotkeys.GlobalHotkeys(lambda:fake)
+    with patch.object(deck.messagebox,'askyesno',return_value=True):b.toggle_pad_lock()
+    b.unlock_for_edit();assert not b.lock_keys and not fake.registered
+
     b.close()
     assert json.loads(levels.read_text())==dict(mic_gain=1.73,pad_gain=.08,master=.95)
     # Verify the actual Scale control and persistence at maximum 200%.
@@ -145,7 +201,7 @@ with tempfile.TemporaryDirectory() as temp:
     point('older-empty');deck.save_catalog([]);assert deck.load_catalog()==[] and not list(deck.CLIPS.iterdir())
     point('orphan');(deck.CLIPS/'custom.wav').write_bytes(sample);assert deck.load_catalog()==[]
     # Official release format, digest required, only verified app file extracted.
-    v='v1.0.8';name='Soundboard-Windows-x64-'+v+'.zip'
+    v='v1.0.9';name='Soundboard-Windows-x64-'+v+'.zip'
     asset_url='https://github.com/lyopz/Soundboard/releases/download/'+v+'/'+name
     release=dict(tag_name=v,html_url='https://github.com/lyopz/Soundboard/releases/tag/'+v,assets=[dict(name=name,size=123,browser_download_url=asset_url,digest='sha256:'+'a'*64)])
     info=updater.release_info(release);assert info['asset']['size']==123
@@ -170,7 +226,7 @@ with tempfile.TemporaryDirectory() as temp:
         stage=personal/'updates'/name;stage.mkdir()
         (stage/'Updater.exe').write_bytes(b'MZlocalhelper')
         new=b'MZnew';(stage/'Soundboard.new.exe').write_bytes(new)
-        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.8',exe_sha256=hashlib.sha256(new).hexdigest())))
+        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.9',exe_sha256=hashlib.sha256(new).hexdigest())))
         return stage
     with patch.dict(os.environ,{'LOCALAPPDATA':str(local)}):
         stage=make_stage('stage-mock-fail')
@@ -186,4 +242,4 @@ with tempfile.TemporaryDirectory() as temp:
             updater.apply_update(stage,personal)
             assert target.read_bytes()==b'MZnew' and (stage/'previous.exe').read_bytes()==b'MZold' and launched.called
         assert catalog.read_text()=='[]'
-print('Passed: fresh zero; 26 generated retired/27 personal retained; catalog backup and files retained; stereo and quiet import; full variable-frame pad and monitor; true 200% gain and limiter, slider/persistence; 12 FX; pad hotkeys including custom combos, conflict, editor/modal exclusion, Esc, persistence; diagnostic UI; release digest/URL/archive validation and mocked atomic apply/rollback; no real audio or update execution.')
+print('Passed: fresh zero; 26 generated retired/27 personal retained; catalog backup and files retained; stereo and quiet import; full variable-frame pad and monitor; true 200% gain and limiter, slider/persistence; nine FX with distinct UWU/E-girl/Goth profiles; pad hotkeys including custom combos, conflict, editor/modal exclusion, Esc, persistence; mocked RegisterHotKey fail-closed, partial conflict, no repeat, global dispatch, emergency unlock, edit unlock, no duplicate; diagnostic UI; release digest/URL/archive validation and mocked atomic apply/rollback; no real audio or update execution.')

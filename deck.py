@@ -1,5 +1,5 @@
 import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time, re
-import shared, updater
+import shared, updater, hotkeys
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, simpledialog, messagebox
@@ -15,6 +15,14 @@ CATALOG = ROOT/'catalog.json'
 RATE = 48000
 BLOCK = 960
 KEYS = '1234567890qwertyuiopasdfghjklzxcvbnm'
+EFFECTS=('Clean','Masked Hero','Demon','High Pitch','Deep Voice','Podium','UWU','E-girl','Goth Mommy Milkers')
+# Ratio, highpass Hz, resonant band Hz, band gain dB, lowpass Hz,
+# compression threshold, ratio, soft drive, peak cap.
+CHARACTER_PROFILES={
+    'UWU':(1.30,140,3400,3.3,8500,.105,2.8,1.35,.78),
+    'E-girl':(1.16,95,2400,1.9,10500,.15,1.8,1.15,.80),
+    'Goth Mommy Milkers':(.88,68,195,3.1,6500,.13,2.3,1.42,.82),
+}
 COLORS = ['#ff69c6','#ffdf66','#40e3c0','#59a6ff','#b992ff','#ff975f']
 def normalize_keybind(value):
     if value is None or not str(value).strip():return None
@@ -236,7 +244,7 @@ class Mixer:
         self.clip=None;self.pos=0;self.active_id=None
         self.mic_gain=1.25; self.pad_gain=.35; self.master=.95; self.muted=False
         self.effect='Clean'; self.phase=0; self.delay=np.zeros(14400,np.float32);self.delay_pos=0
-        self.pitchbuf=np.zeros(8192,np.float32);self.pitchpos=0;self.pitchphase=0.;self.podium_state=np.zeros((3,2),np.float64);self.podium_gain=1.;self.level=0.;self.input=None;self.output=None;self.monitor=None;self.live=False;self.error=''
+        self.pitchbuf=np.zeros(8192,np.float32);self.pitchpos=0;self.pitchphase=0.;self.podium_state=np.zeros((3,2),np.float64);self.podium_gain=1.;self.voice_states={name:np.zeros((3,2),np.float64) for name in CHARACTER_PROFILES};self.voice_gains={name:1. for name in CHARACTER_PROFILES};self.level=0.;self.input=None;self.output=None;self.monitor=None;self.live=False;self.error=''
         self.monitor_enabled=True;self.monitorq=SampleFIFO(12);self.monitor_error='';self.pad_level=0.;self.monitor_level=0.;self.last_pad_peak=0.;self.last_monitor_peak=0.;self.pad_frames=0;self.pad_total=0;self.source_peak=0.;self.source_rms=0.;self.last_pad_id=None;self.output_callbacks=0;self.monitor_callbacks=0;self.output_underflows=0;self.monitor_underflows=0;self.mic_overflows=0;self.last_output_at=0.
     def receive(self,indata,frames,time_info,status):
         if getattr(status,'input_overflow',False):self.mic_overflows+=1
@@ -257,7 +265,7 @@ class Mixer:
         self.pitchphase=(self.pitchphase+n*(1-ratio)/2400)%1
         self.pitchpos=(self.pitchpos+n)%size
         return y.astype(np.float32)
-    def podium_filter(self,x,index,kind,freq,q=.707,gain=0.):
+    def podium_filter(self,x,index,kind,freq,q=.707,gain=0.,state=None):
         w=2*np.pi*freq/RATE;c=np.cos(w);sn=np.sin(w);alpha=sn/(2*q)
         if kind=='highpass':
             b0=(1+c)/2;b1=-(1+c);b2=b0;a0=1+alpha;a1=-2*c;a2=1-alpha
@@ -265,11 +273,12 @@ class Mixer:
             b0=(1-c)/2;b1=1-c;b2=b0;a0=1+alpha;a1=-2*c;a2=1-alpha
         else:
             A=10**(gain/40);b0=1+alpha*A;b1=-2*c;b2=1-alpha*A;a0=1+alpha/A;a1=-2*c;a2=1-alpha/A
-        b0,b1,b2,a1,a2=(k/a0 for k in (b0,b1,b2,a1,a2));z1,z2=self.podium_state[index]
+        state=self.podium_state if state is None else state
+        b0,b1,b2,a1,a2=(k/a0 for k in (b0,b1,b2,a1,a2));z1,z2=state[index]
         out=np.empty(len(x),np.float32)
         for i,v in enumerate(x):
             y=b0*v+z1;z1=b1*v-a1*y+z2;z2=b2*v-a2*y;out[i]=y
-        self.podium_state[index]=(z1,z2)
+        state[index]=(z1,z2)
         return out
     def podium(self,x):
         # Generic warm radio/podium baritone. No voice samples, no speaker model.
@@ -285,33 +294,34 @@ class Mixer:
         self.podium_gain=old+(desired-old)*(.70 if desired<old else .14)
         gains=np.linspace(old,self.podium_gain,len(y),dtype=np.float32)
         return (np.tanh(y*gains*1.2)*.82).astype(np.float32)
+    def reset_voice(self):
+        self.delay.fill(0);self.delay_pos=0;self.pitchbuf.fill(0);self.pitchpos=0;self.pitchphase=0.
+        self.podium_state.fill(0);self.podium_gain=1.
+        for name in CHARACTER_PROFILES:self.voice_states[name].fill(0);self.voice_gains[name]=1.
+    def set_effect(self,name):
+        self.effect=name if name in EFFECTS else 'Clean';self.reset_voice()
+    def character_voice(self,x,name):
+        # Distinct generic tone shaping, not any speaker's voice clone:
+        # lightweight pitch shift and formant-like resonance EQ, smooth dynamics.
+        ratio,hp,band,gain,lp,threshold,comp_ratio,drive,cap=CHARACTER_PROFILES[name]
+        state=self.voice_states[name]
+        y=self.pitch(x,ratio)
+        y=self.podium_filter(y,0,'highpass',hp,state=state)
+        y=self.podium_filter(y,1,'peak',band,.85,gain,state=state)
+        y=self.podium_filter(y,2,'lowpass',lp,state=state)
+        rms=float(np.sqrt(np.mean(y*y))) if len(y) else 0.
+        desired=1. if rms<=threshold else (threshold/rms)**(1-1/comp_ratio)
+        old=self.voice_gains[name];new=old+(desired-old)*(.65 if desired<old else .12)
+        self.voice_gains[name]=new
+        env=np.linspace(old,new,len(y),dtype=np.float32)
+        return (np.tanh(y*env*drive)*cap).astype(np.float32)
     def fx(self,x):
+        if self.effect in CHARACTER_PROFILES:return self.character_voice(x,self.effect)
         if self.effect=='Podium':return self.podium(x)
-        if self.effect=='Masked Hero':
-            return np.tanh(self.pitch(x,.73)*2)*.53
-        if self.effect=='Demon':
-            return np.tanh(self.pitch(x,.58)*3.4)*.48
-        if self.effect=='Alien':
-            a=self.pitch(x,1.24)
-            t=(np.arange(len(x))+self.phase)*2*np.pi*32/RATE
-            self.phase=(self.phase+len(x))%RATE
-            return (a*(.55+.45*np.sin(t))).astype(np.float32)
+        if self.effect=='Masked Hero':return np.tanh(self.pitch(x,.73)*2)*.53
+        if self.effect=='Demon':return np.tanh(self.pitch(x,.58)*3.4)*.48
         if self.effect=='High Pitch':return self.pitch(x,1.38)
         if self.effect=='Deep Voice':return self.pitch(x,.82)
-        if self.effect=='Radio':
-            return np.tanh(np.diff(x,prepend=x[0])*9).astype(np.float32)*.42
-        if self.effect=='Robot':
-            t=(np.arange(len(x))+self.phase)*2*np.pi*55/RATE
-            self.phase=(self.phase+len(x))%RATE
-            return (x*(.35+.65*np.sin(t))).astype(np.float32)
-        if self.effect in ('Echo','Cavern'):
-            indices=(np.arange(len(x))+self.delay_pos)%len(self.delay)
-            d=self.delay[indices].copy()
-            self.delay[indices]=x+d*.25
-            self.delay_pos=(self.delay_pos+len(x))%len(self.delay)
-            return x+d*(.32 if self.effect=='Echo' else .55)
-        if self.effect=='Crunch':
-            return np.tanh(x*5)*.45
         return x
     def monitor_transmit(self,outdata,frames,time_info,status):
         self.monitor_callbacks+=1
@@ -391,7 +401,7 @@ class Mixer:
         self.monitorq=SampleFIFO(12)
         self.clip=None;self.active_id=None
         self.commands=queue.SimpleQueue();self.micq=SampleFIFO(12)
-        self.delay.fill(0);self.delay_pos=0;self.pitchbuf.fill(0);self.pitchpos=0;self.pitchphase=0.;self.podium_state.fill(0);self.podium_gain=1.
+        self.reset_voice()
         self.level=0.;self.pad_level=0.;self.monitor_level=0.
         self.output_callbacks=0;self.monitor_callbacks=0;self.output_underflows=0;self.monitor_underflows=0;self.mic_overflows=0;self.last_output_at=0.
     def play(self,ident,x):
@@ -453,7 +463,7 @@ class Board:
             for k,limit in [('mic_gain',3),('pad_gain',2),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
-        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.tick_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None
+        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.tick_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None;self.pad_lock=hotkeys.GlobalHotkeys();self.lock_keys={};self.lock_skipped=[]
         root.title('Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
@@ -465,8 +475,11 @@ class Board:
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
         tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.7',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.8',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
+        self.lockbtn=self.button(self.top,'PAD LOCK OFF',self.toggle_pad_lock,'#333344')
+        self.lockbtn.pack(side='right',padx=6)
+        tk.Label(self.top,text='Ctrl+Alt+F11 unlocks',bg=BG,fg=MUTED,font=('Consolas',9)).pack(side='right',padx=4)
         bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
         self.micvar=tk.StringVar();self.outvar=tk.StringVar()
         for col in (1,3):bar.columnconfigure(col,weight=1)
@@ -480,7 +493,9 @@ class Board:
         self.button(bar,'DISCONNECT',self.disconnect).grid(row=1,column=4,sticky='ew',pady=(12,0))
         self.refresh()
         self.micbox.bind('<<ComboboxSelected>>',self.device_changed)
+        self.micbox.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
         self.outbox.bind('<<ComboboxSelected>>',self.device_changed)
+        self.outbox.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
         self.button(bar,'LOCAL TEST',self.local_test,'#34586b').grid(row=2,column=0,columnspan=2,sticky='ew',pady=(8,0),padx=(0,5))
         self.button(bar,'AUDIO CHECK',self.diagnostics,'#34586b').grid(row=2,column=2,columnspan=3,sticky='ew',pady=(8,0))
         mixbar=tk.Frame(root,bg=PANEL,padx=12,pady=8);mixbar.pack(fill='x',padx=22,pady=(0,10))
@@ -492,8 +507,9 @@ class Board:
         ef=tk.Frame(mixbar,bg=PANEL);ef.pack(side='left',padx=10)
         self.text(ef,'VOICE FX',MUTED).pack(anchor='w')
         self.effect=tk.StringVar(value='Clean')
-        cb=ttk.Combobox(ef,textvariable=self.effect,state='readonly',width=12,values=['Clean','Radio','Robot','Echo','Cavern','Crunch','Masked Hero','Demon','Alien','High Pitch','Deep Voice','Podium']);cb.pack()
-        cb.bind('<<ComboboxSelected>>',lambda _:setattr(self.mix,'effect',self.effect.get()))
+        self.effectbox=ttk.Combobox(ef,textvariable=self.effect,state='readonly',width=22,values=EFFECTS);self.effectbox.pack();cb=self.effectbox
+        cb.bind('<<ComboboxSelected>>',lambda _:self.mix.set_effect(self.effect.get()))
+        cb.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
         self.mutebtn=self.button(ef,'MUTE MIC',self.mute);self.mutebtn.pack(fill='x',pady=(5,0))
         meter=tk.Frame(mixbar,bg=PANEL);meter.pack(side='right',padx=5)
         self.meters={}
@@ -530,6 +546,49 @@ class Board:
         return tk.Label(parent,text=text,font=('Consolas',10,'bold'),bg=parent.cget('bg'),fg=fg)
     def button(self,parent,text,fn,color='#2a2a38'):
         return tk.Button(parent,text=text,command=fn,bg=color,fg=TEXT,activebackground='#575767',activeforeground=TEXT,font=('Consolas',10,'bold'),relief='flat',borderwidth=0,padx=10,pady=6,cursor='hand2')
+    def toggle_pad_lock(self):
+        if self.pad_lock.active or self.lock_keys:
+            self.disable_pad_lock();return
+        if self.update_btn.cget('state')=='disabled':
+            messagebox.showinfo('PAD LOCK','Wait until the update check or download finishes.');return
+        bindings=[(valid_keybind(r),r['id']) for r in self.rows if valid_keybind(r)]
+        if not bindings:
+            messagebox.showinfo('PAD LOCK','Assign at least one pad keybind first.');return
+        if not messagebox.askyesno('Enable PAD LOCK?', 'Windows routes assigned shortcuts to Soundboard even when another app is focused, where supported. Games using raw input may still see a key. Other keys and controller input are untouched. Do not leave PAD LOCK on while typing. Use Ctrl+Alt+F11 any time to release the keys. Continue?'):
+            return
+        result=self.pad_lock.start(bindings)
+        self.lock_skipped=result['skipped']
+        if not result['ok']:
+            self.lock_keys={}
+            self.lockbtn.config(text='PAD LOCK OFF',bg='#333344')
+            messagebox.showwarning('PAD LOCK unavailable',result['error']);return
+        self.lock_keys=result['registered']
+        self.lockbtn.config(text=f'PAD LOCK ON ({len(self.lock_keys)})',bg='#bd294a')
+        skipped='; '.join(f'{k}: {why}' for k,why in self.lock_skipped)
+        self.hint.config(text='PAD LOCK ON / Ctrl+Alt+F11 unlocks'+(' / Skipped: '+skipped[:120] if skipped else ''))
+    def disable_pad_lock(self,reason='PAD LOCK OFF'):
+        if self.pad_lock.stop():
+            self.lock_keys={};self.lockbtn.config(text='PAD LOCK OFF',bg='#333344')
+            self.hint.config(text=reason+' / keyboard released')
+            return True
+        self.lockbtn.config(text='RELEASING KEYS',bg='#bd294a')
+        self.hint.config(text='PAD LOCK did not release immediately. Close Soundboard to release registered keys.')
+        return False
+    def unlock_for_edit(self):
+        if self.pad_lock.active or self.lock_keys:
+            return self.disable_pad_lock('PAD LOCK OFF for editing')
+        return True
+    def poll_pad_lock(self):
+        for kind,value in self.pad_lock.drain():
+            if kind=='unlock':
+                self.disable_pad_lock('Emergency unlock');return
+            if kind=='error':
+                self.disable_pad_lock('PAD LOCK error: '+str(value));return
+            if kind=='pad' and self.pad_lock.active and self.lock_keys and self.root.grab_current() is None:
+                row=next((r for r in self.rows if r['id']==value),None)
+                if row:self.hit(row)
+        if self.lock_keys and not self.pad_lock.active:
+            self.disable_pad_lock('PAD LOCK stopped')
     def refresh(self):
         self.ins,self.outs=devices()
         self.micbox['values']=list(self.ins)
@@ -539,22 +598,25 @@ class Board:
         if self.outvar.get() not in public:self.outvar.set(preferred_device({k:self.outs[k] for k in public},'output'))
         self.cable=next((i for n,i in self.outs.items() if 'cable input' in n.lower()),None)
     def device_changed(self,_event=None):
+        if not self.unlock_for_edit():return
         if self.route=='live':self.activate(True)
         elif self.route=='preview':self.activate(False)
     def preview(self):
         self.activate(False)
     def local_test(self):
+        if not self.unlock_for_edit():return
         if self.route=='live' and not messagebox.askyesno('Local audio test','This switches to Preview and temporarily disconnects your virtual microphone. The test will only play through LISTEN OUT, never the call. Continue?'):return
         if not self.activate(False):return
         self.last_label='Local test tone'
         self.mix.play('__diagnostic__',local_test_signal())
         self.hint.config(text='LOCAL TEST / listen for the 1.2-second tone. Use START LIVE MIC to return.')
     def diagnostics(self):
+        if not self.unlock_for_edit():return
         m=self.mix
         def stream(st):
             return 'active' if st is not None and getattr(st,'active',False) else 'not active'
         info=[
-            'Soundboard 1.0.7 — audio check (no audio is recorded or uploaded)',
+            'Soundboard 1.0.8 — audio check (no audio is recorded or uploaded)',
             f'Route: {self.route} | Mic: {self.active_mic or "none"}',
             f'Active output: {self.active_output or "none"}',
             f'Listening output: {self.active_listen or "none"}',
@@ -568,6 +630,8 @@ class Board:
             f'Monitor FIFO dropped blocks {m.monitorq.dropped} | short samples {m.monitorq.short}',
             f'Mic FIFO dropped blocks {m.micq.dropped} | hardware overflows {m.mic_overflows}',
             f'Last error: {m.error or m.monitor_error or "none"}',
+            'Global pad lock: OFF (released before opening this check)',
+            'Last skipped keys: '+('; '.join(f'{k}: {why}' for k,why in self.lock_skipped) or 'none'),
             '',
             'Try PREVIEW or LOCAL TEST to isolate the physical listening device.',
             'PAD meter should move during a sound even when mic is muted.',
@@ -583,7 +647,7 @@ class Board:
     def live(self):
         self.refresh()
         if self.cable is None:
-            messagebox.showwarning('Virtual microphone required','VB-CABLE is not detected. Install the included driver, reboot if requested, then reopen the deck. In your game or voice app, select CABLE Output as the microphone.');return False
+            self.unlock_for_edit();messagebox.showwarning('Virtual microphone required','VB-CABLE is not detected. Install the included driver, reboot if requested, then reopen the deck. In your game or voice app, select CABLE Output as the microphone.');return False
         return self.activate(True)
     def activate(self,live):
         try:
@@ -595,7 +659,7 @@ class Board:
                 self.active_mic=self.micvar.get()
                 self.active_output=next((n for n,i in self.outs.items() if i==self.cable),'CABLE Input')
                 self.active_listen=self.outvar.get() if self.mix.monitor is not None else ''
-                if self.mix.monitor_error:messagebox.showwarning('Monitor output', 'Virtual mic is live, but local listening failed: '+self.mix.monitor_error)
+                if self.mix.monitor_error:self.unlock_for_edit();messagebox.showwarning('Monitor output', 'Virtual mic is live, but local listening failed: '+self.mix.monitor_error)
             else:
                 out=self.outs.get(self.outvar.get())
                 if out is None:raise ValueError('Select a headphone or speaker output')
@@ -608,11 +672,12 @@ class Board:
         except Exception as e:
             self.route='off';self.status.config(text='●  AUDIO ERROR',fg='#ff4d6d');messagebox.showerror('Audio setup',str(e));return False
     def disconnect(self):
+        self.unlock_for_edit()
         self.mix.stop();self.pending_pad=None;self.flash_until=0;self.paint_states();self.route='off';self.active_mic='';self.active_output='';self.active_listen='';self.status.config(text='●  OFFLINE',fg=MUTED)
         self.hint.config(text='Disconnected. Click a pad to preview, or start live mic.')
     def mute(self):
         self.mix.muted=not self.mix.muted
-        self.mix.delay.fill(0);self.mix.pitchbuf.fill(0);self.mix.podium_state.fill(0);self.mix.podium_gain=1.
+        self.mix.reset_voice()
         self.mutebtn.config(text='UNMUTE MIC' if self.mix.muted else 'MUTE MIC',bg='#bd294a' if self.mix.muted else '#2a2a38')
     def wheel(self,e):
         self.canvas.yview_scroll(-int(e.delta/120),'units')
@@ -705,12 +770,13 @@ class Board:
             elif rms<.001:hint+=' / Source is nearly silent: re-import the original or trim again.'
             self.hint.config(text=hint)
         except Exception as e:
-            self.pending_pad=None;self.flash_until=0;self.paint_states();messagebox.showerror('Pad',str(e))
+            self.unlock_for_edit();self.pending_pad=None;self.flash_until=0;self.paint_states();messagebox.showerror('Pad',str(e))
     def stop_pads(self):
         self.mix.stop_pads();self.pending_pad=None;self.flash_until=0
         for ident in self.padwidgets:self.paint_pad(ident,False)
         self.hint.config(text='Pads stopped. Mic routing unchanged.')
     def context(self,event,row):
+        if not self.unlock_for_edit():return
         m=tk.Menu(self.root,tearoff=False,bg=PANEL,fg=TEXT)
         m.add_command(label='Set keybind…',command=lambda:self.set_keybind(row))
         m.add_command(label='Clear keybind',command=lambda:self.assign_keybind(row,None))
@@ -719,6 +785,7 @@ class Board:
         m.add_command(label='Remove from deck',command=lambda:self.remove(row))
         m.tk_popup(event.x_root,event.y_root)
     def assign_keybind(self,row,value):
+        if not self.unlock_for_edit():raise RuntimeError('Release PAD LOCK first.')
         key=normalize_keybind(value)
         if key:
             conflict=next((r for r in self.rows if r['id']!=row['id'] and valid_keybind(r)==key),None)
@@ -727,6 +794,7 @@ class Board:
         save_catalog(self.rows);self.draw()
         self.hint.config(text=f'{row["label"]} / keybind: {key or "unbound"}')
     def set_keybind(self,row):
+        if not self.unlock_for_edit():return
         dlg=tk.Toplevel(self.root);dlg.title('Set pad keybind');dlg.transient(self.root)
         dlg.configure(bg=PANEL,padx=22,pady=18);dlg.resizable(False,False)
         tk.Label(dlg,text=row['label'],font=('Bahnschrift',17,'bold'),fg=TEXT,bg=PANEL,wraplength=380).pack()
@@ -757,12 +825,15 @@ class Board:
         dlg.protocol('WM_DELETE_WINDOW',dlg.destroy);dlg.update_idletasks();dlg.grab_set();dlg.focus_set()
         self.root.wait_window(dlg)
     def rename(self,row):
+        if not self.unlock_for_edit():return
         name=simpledialog.askstring('Rename pad','New label:',initialvalue=row['label'],parent=self.root)
         if name and name.strip():row['label']=name.strip()[:80];save_catalog(self.rows);self.draw()
     def remove(self,row):
+        if not self.unlock_for_edit():return
         if messagebox.askyesno('Remove pad',f'Remove {row["label"]} from the deck? Audio file stays on disk.'):
             self.rows.remove(row);save_catalog(self.rows);self.draw()
     def add(self):
+        if not self.unlock_for_edit():return
         paths=filedialog.askopenfilenames(title='Import your own sound files',filetypes=[('Audio','*.wav *.mp3 *.ogg *.flac *.m4a *.aac *.opus'),('All files','*.*')])
         if not paths:return
         errors=[]
@@ -777,6 +848,7 @@ class Board:
         self.hint.config(text='Imported audio. Each new pad is limited to 180 seconds and peak-limited.')
         if errors:messagebox.showwarning('Import issues','\n'.join(errors))
     def update_shared(self):
+        if not self.unlock_for_edit():return
         if self.staged_update is not None:
             self.restart_update();return
         self.update_btn.config(state='disabled');self.hint.config(text='Checking for Soundboard updates...')
@@ -788,6 +860,7 @@ class Board:
             self.root.after(0,lambda:self.finish_update(release,None))
         threading.Thread(target=worker,daemon=True).start()
     def finish_update(self,release,error):
+        if not self.unlock_for_edit():return
         self.update_btn.config(state='normal')
         self.hint.config(text='Update check complete. Your sound library is unchanged.')
         if error:messagebox.showwarning('Update check incomplete',error);return
@@ -812,6 +885,7 @@ class Board:
             self.root.after(0,lambda:self.stage_finished(stage,None))
         threading.Thread(target=worker,daemon=True).start()
     def stage_finished(self,stage,error):
+        if not self.unlock_for_edit():return
         self.update_btn.config(state='normal')
         if error:
             self.hint.config(text='Update failed. Your installed app is unchanged.')
@@ -821,6 +895,7 @@ class Board:
         self.update_btn.config(text='APPLY UPDATE')
         self.restart_update()
     def restart_update(self):
+        if not self.unlock_for_edit():return
         if self.staged_update is None:return
         if messagebox.askyesno('Restart Soundboard?', 'Install the verified update and restart now? Audio will disconnect briefly. No driver, admin or library changes.'):
             try:updater.launch_helper(self.staged_update)
@@ -833,9 +908,15 @@ class Board:
         if e.keysym=='Escape':self.stop_pads();return 'break'
         value=event_keybind(e)
         if value:
+            if self.lock_keys and value==hotkeys.EMERGENCY:
+                self.disable_pad_lock('Emergency unlock');return 'break'
+            if value in self.lock_keys:return 'break'  # WM_HOTKEY owns this key while locked
             row=next((r for r in self.rows if valid_keybind(r)==value),None)
             if row:self.hit(row);return 'break'
     def tick(self):
+        self.poll_pad_lock()
+        # A modal or focused editor must never retain globally registered keys.
+        if self.lock_keys and self.root.grab_current() is not None:self.unlock_for_edit()
         self.paint_states()
         m=self.mix
         for prop,(cv,fill) in self.meters.items():cv.coords(fill,0,0,meter_width(getattr(m,prop)),9)
@@ -848,9 +929,10 @@ class Board:
         elif m.output_underflows:health+=f' / Output underruns: {m.output_underflows}'
         self.health.config(text=health)
         if self.mix.error:
-            err=self.mix.error;self.disconnect();self.mix.error='';self.hint.config(text='Audio stopped: '+err)
+            err=self.mix.error;self.disable_pad_lock('Audio error');self.disconnect();self.mix.error='';self.hint.config(text='Audio stopped: '+err)
         self.tick_job=self.root.after(25,self.tick)
     def close(self):
+        self.pad_lock.stop()
         for job in (self.resize_job,self.tick_job):
             if job is not None:
                 try:self.root.after_cancel(job)
