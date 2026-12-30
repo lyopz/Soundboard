@@ -6,7 +6,7 @@
 
 ## Download & install
 
-1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.5.zip** (not the source code ZIP).
+1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.6.zip** (not the source code ZIP).
 2. Extract the **whole ZIP** into a folder and double-click **Setup.exe** (or Install.cmd).
 3. Setup copies the app to your profile, creates shortcuts, installs FFmpeg via Windows Package Manager if missing, and downloads the official signed VB-CABLE driver if needed. Approve the vendor administrator prompt and click Install Driver. Restart if requested. Setup never changes your default devices or reboots automatically.
 4. Open **Soundboard** from your Desktop or Start menu. The Windows app is independently produced and not code-signed; verify the release's SHA-256 before installing. The VB-Audio driver is separately signature-checked.
@@ -46,7 +46,7 @@ If the target app follows the Windows default microphone rather than offering a 
 - Click a square DJ pad or its printed shortcut to play. Only the active pad lights; every retrigger flashes its own color (for example, slips/impacts yellow and fart effects pink). Preview plays privately. Live mode sends mic and pads to the selected app through the virtual cable; your local monitor hears pads only.
 - **+ ADD AUDIO** imports your own WAV, MP3, FLAC, OGG, M4A, AAC, and Opus clips. Specify start and end times in seconds, up to 180 seconds (3 minutes). FFmpeg is required for most compressed formats.
 - Right click a pad to rename or remove it. Removed audio stays on your own disk; it is not restored by an update.
-- Adjust independent mic, pad, and master volume. Keep pad volume reasonable.
+- Adjust independent mic, pad, and master volume. PADS supports up to 200% amplification (2× level before the safety limiter); start low and increase gradually to protect listeners. Output and local monitor remain peak-limited.
 - Voice FX: Clean, Radio, Robot, Echo, Cavern, Crunch, Masked Hero, Demon, Alien, High Pitch, Deep Voice, and Podium (generic warm resonant baritone, EQ and compression). Podium is not an imitation or clone of any public figure.
 - Keyboard shortcuts work while the app is focused; Escape stops clips.
 - **UPDATE** checks the official GitHub release. If a newer version has a published SHA-256 and validated ZIP asset, confirm the download, then explicitly choose Apply Update / Restart. No uninstall, reinstall, administrator access or driver changes needed. The app verifies the size and digest, replaces only the executable after it closes, tests startup and rolls back if startup fails. Portable copies or releases without an official digest use the verified release page instead. Your personal pads and settings are untouched.

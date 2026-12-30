@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
     root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==0
     with patch.object(deck.messagebox,'showinfo'),patch.object(deck.messagebox,'askyesno',return_value=False):
         b.finish_update(None,None)
-        b.finish_update(dict(version='v1.0.6',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.6',asset=None),None)
+        b.finish_update(dict(version='v1.0.7',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.7',asset=None),None)
     assert deck.load_catalog()==[];b.close()
     def point(name):
         deck.ROOT=Path(temp)/name;deck.ROOT.mkdir()
@@ -63,6 +63,15 @@ with tempfile.TemporaryDirectory() as temp:
     assert np.allclose(np.concatenate(out),expected)
     assert np.allclose(np.concatenate(mon),expected) and m.monitorq.short==0
     assert m.pad_frames==n and m.last_pad_peak>0 and m.last_monitor_peak>0
+    # The extended PADS range is a real 2x gain below limiter, both buses.
+    m.stop();m.live=True;m.monitor=object();m.pad_gain=2.;m.master=.9
+    signal=np.full(deck.BLOCK*2,.07,np.float32);m.play('2x',signal)
+    a=np.zeros((deck.BLOCK,2),np.float32);bfr=np.zeros_like(a)
+    m.transmit(a,deck.BLOCK,None,None);m.monitor_transmit(bfr,deck.BLOCK,None,None)
+    assert np.allclose(a[:,0],.07*2*.9) and np.allclose(bfr[:,0],.07*2*.9)
+    m.play('limit',np.full(deck.BLOCK,.95,np.float32))
+    m.transmit(a,deck.BLOCK,None,None);m.monitor_transmit(bfr,deck.BLOCK,None,None)
+    assert np.max(np.abs(a))<=.82 and np.max(np.abs(bfr))<=.82
     m.stop();m.live=True
     # Arbitrary frame sizes across both buses.
     fifo=deck.SampleFIFO();fifo.feed(np.arange(960,dtype=np.float32));fifo.feed(np.arange(960,1920,dtype=np.float32))
@@ -94,10 +103,21 @@ with tempfile.TemporaryDirectory() as temp:
     b.diagnostics();assert any(isinstance(w,tk.Toplevel) for w in root.winfo_children())
     b.close()
     assert json.loads(levels.read_text())==dict(mic_gain=1.73,pad_gain=.08,master=.95)
+    # Verify the actual Scale control and persistence at maximum 200%.
+    point('gain-settings');deck.save_catalog([])
+    (deck.ROOT/'levels.json').write_text('{"mic_gain":1.25,"pad_gain":2.0,"master":0.95}')
+    root=tk.Tk();root.withdraw();b=deck.Board(root);root.update()
+    def all_scales(w):
+        for child in w.winfo_children():
+            if isinstance(child,tk.Scale):yield child
+            yield from all_scales(child)
+    scales=list(all_scales(root));pad=next(t for t in scales if float(t.cget('to'))==200.)
+    assert pad.get()==200 and b.mix.pad_gain==2.
+    b.close();assert json.loads((deck.ROOT/'levels.json').read_text())['pad_gain']==2.
     point('older-empty');deck.save_catalog([]);assert deck.load_catalog()==[] and not list(deck.CLIPS.iterdir())
     point('orphan');(deck.CLIPS/'custom.wav').write_bytes(sample);assert deck.load_catalog()==[]
     # Official release format, digest required, only verified app file extracted.
-    v='v1.0.6';name='Soundboard-Windows-x64-'+v+'.zip'
+    v='v1.0.7';name='Soundboard-Windows-x64-'+v+'.zip'
     asset_url='https://github.com/lyopz/Soundboard/releases/download/'+v+'/'+name
     release=dict(tag_name=v,html_url='https://github.com/lyopz/Soundboard/releases/tag/'+v,assets=[dict(name=name,size=123,browser_download_url=asset_url,digest='sha256:'+'a'*64)])
     info=updater.release_info(release);assert info['asset']['size']==123
@@ -122,7 +142,7 @@ with tempfile.TemporaryDirectory() as temp:
         stage=personal/'updates'/name;stage.mkdir()
         (stage/'Updater.exe').write_bytes(b'MZlocalhelper')
         new=b'MZnew';(stage/'Soundboard.new.exe').write_bytes(new)
-        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.6',exe_sha256=hashlib.sha256(new).hexdigest())))
+        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.7',exe_sha256=hashlib.sha256(new).hexdigest())))
         return stage
     with patch.dict(os.environ,{'LOCALAPPDATA':str(local)}):
         stage=make_stage('stage-mock-fail')
@@ -138,4 +158,4 @@ with tempfile.TemporaryDirectory() as temp:
             updater.apply_update(stage,personal)
             assert target.read_bytes()==b'MZnew' and (stage/'previous.exe').read_bytes()==b'MZold' and launched.called
         assert catalog.read_text()=='[]'
-print('Passed: fresh zero; 26 generated retired/27 personal retained; catalog backup and files retained; stereo and quiet import; full variable-frame pad and monitor; 12 FX; pad hotkeys; diagnostic UI; release digest/URL/archive validation and mocked atomic apply/rollback; no real audio or update execution.')
+print('Passed: fresh zero; 26 generated retired/27 personal retained; catalog backup and files retained; stereo and quiet import; full variable-frame pad and monitor; true 200% gain and limiter, slider/persistence; 12 FX; pad hotkeys; diagnostic UI; release digest/URL/archive validation and mocked atomic apply/rollback; no real audio or update execution.')

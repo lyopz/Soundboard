@@ -400,7 +400,7 @@ class Board:
         self.mix=Mixer()
         try:
             settings=json.loads((ROOT/'levels.json').read_text())
-            for k,limit in [('mic_gain',3),('pad_gain',1),('master',1)]:
+            for k,limit in [('mic_gain',3),('pad_gain',2),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
         self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None
@@ -415,7 +415,7 @@ class Board:
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
         tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.5',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.6',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
         self.micvar=tk.StringVar();self.outvar=tk.StringVar()
@@ -437,7 +437,7 @@ class Board:
         for label,prop in [('MIC BOOST %','mic_gain'),('PADS','pad_gain'),('MASTER','master')]:
             frame=tk.Frame(mixbar,bg=PANEL);frame.pack(side='left',fill='x',expand=True,padx=5)
             self.text(frame,label,MUTED).pack(anchor='w')
-            s=tk.Scale(frame,from_=0,to=(300 if prop=='mic_gain' else 100),orient='horizontal',showvalue=True,bg=PANEL,fg=TEXT,highlightthickness=0,troughcolor='#333342',activebackground='#ff4d6d',sliderrelief='flat',length=128,command=lambda v,p=prop:setattr(self.mix,p,float(v)/100))
+            s=tk.Scale(frame,from_=0,to=(300 if prop=='mic_gain' else 200 if prop=='pad_gain' else 100),orient='horizontal',showvalue=True,bg=PANEL,fg=TEXT,highlightthickness=0,troughcolor='#333342',activebackground='#ff4d6d',sliderrelief='flat',length=128,command=lambda v,p=prop:setattr(self.mix,p,float(v)/100))
             s.set(round(getattr(self.mix,prop)*100));s.pack(fill='x')
         ef=tk.Frame(mixbar,bg=PANEL);ef.pack(side='left',padx=10)
         self.text(ef,'VOICE FX',MUTED).pack(anchor='w')
@@ -504,7 +504,7 @@ class Board:
         def stream(st):
             return 'active' if st is not None and getattr(st,'active',False) else 'not active'
         info=[
-            'Soundboard 1.0.5 — audio check (no audio is recorded or uploaded)',
+            'Soundboard 1.0.6 — audio check (no audio is recorded or uploaded)',
             f'Route: {self.route} | Mic: {self.active_mic or "none"}',
             f'Active output: {self.active_output or "none"}',
             f'Listening output: {self.active_listen or "none"}',
