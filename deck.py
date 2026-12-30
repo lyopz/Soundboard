@@ -1,4 +1,4 @@
-import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time
+import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time, re
 import shared, updater
 from pathlib import Path
 import tkinter as tk
@@ -16,6 +16,54 @@ RATE = 48000
 BLOCK = 960
 KEYS = '1234567890qwertyuiopasdfghjklzxcvbnm'
 COLORS = ['#ff69c6','#ffdf66','#40e3c0','#59a6ff','#b992ff','#ff975f']
+def normalize_keybind(value):
+    if value is None or not str(value).strip():return None
+    parts=[p.strip().upper() for p in str(value).split('+')]
+    aliases={'CONTROL':'CTRL','CMD':'CTRL'}
+    mods=[aliases.get(m,m) for m in parts[:-1]]
+    if any(m not in ('CTRL','ALT','SHIFT') for m in mods) or len(set(mods))!=len(mods):
+        raise ValueError('Use Ctrl, Alt, or Shift plus a letter, number, or F1–F12.')
+    key=parts[-1]
+    if not re.fullmatch(r'[A-Z0-9]|F(?:[1-9]|1[0-2])',key):
+        raise ValueError('Choose a letter, number, or F1–F12. Escape is reserved for stopping pads.')
+    return '+'.join([m.title() for m in ('CTRL','ALT','SHIFT') if m in mods]+[key])
+
+def valid_keybind(row):
+    try:return normalize_keybind(row.get('keybind'))
+    except ValueError:return None
+
+def migrate_keybinds(rows):
+    # Assign the old visible index shortcuts exactly once; existing assignments
+    # (including explicit None/unbound) never move after reordering or deletion.
+    used={valid_keybind(r) for r in rows if 'keybind' in r}
+    changed=False
+    for i,row in enumerate(rows):
+        if 'keybind' in row:continue
+        preferred=KEYS[i].upper() if i<len(KEYS) else None
+        if preferred is not None and preferred in used:
+            preferred=next((k.upper() for k in KEYS if k.upper() not in used),None)
+        row['keybind']=preferred;used.add(preferred);changed=True
+    return changed
+
+def event_keybind(event):
+    key=str(getattr(event,'keysym','')).upper()
+    # On Windows Tk keycode is a virtual-key value; this recovers Shift+1 etc.
+    code=getattr(event,'keycode',0)
+    if 48<=code<=57 or 65<=code<=90:key=chr(code)
+    elif 112<=code<=123:key=f'F{code-111}'
+    state=int(getattr(event,'state',0))
+    mods=[]
+    if state & 0x4:mods.append('Ctrl')
+    if state & (0x8|0x20000):mods.append('Alt')
+    if state & 0x1:mods.append('Shift')
+    try:return normalize_keybind('+'.join(mods+[key]))
+    except ValueError:return None
+
+def compact_keybind(value):
+    if not value:return 'UNBOUND'
+    if len(value)<=10:return value
+    return value.replace('Ctrl+','C+').replace('Alt+','A+').replace('Shift+','S+')
+
 def pad_color(row):
     name=row['label'].lower();category=row['category'].lower()
     if 'slip' in name or any(w in name for w in ('impact','bonk','thud','fall','crash')):return '#ffdf66'
@@ -75,9 +123,11 @@ def load_catalog():
         backup=ROOT/'catalog.before-starter-retirement.json'
         if not backup.exists():shutil.copy2(CATALOG,backup)
         rows=[x for x in original if x.get('id') not in LEGACY_STARTER_IDS]
-        save_catalog(rows)
     else:rows=original
-    return [x for x in rows if (CLIPS/(x['id']+'.wav')).exists()]
+    visible=[x for x in rows if (CLIPS/(x['id']+'.wav')).exists()]
+    changed=migrate_keybinds(visible)
+    if retired or changed:save_catalog(rows)
+    return visible
 
 def save_catalog(rows):
     tmp = CATALOG.with_suffix('.new')
@@ -403,7 +453,7 @@ class Board:
             for k,limit in [('mic_gain',3),('pad_gain',2),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
-        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None
+        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.tick_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None
         root.title('Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
@@ -415,7 +465,7 @@ class Board:
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
         tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.6',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.7',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
         self.micvar=tk.StringVar();self.outvar=tk.StringVar()
@@ -462,7 +512,7 @@ class Board:
         tk.Checkbutton(tools,text='HEAR PADS',variable=self.hear,command=lambda:setattr(self.mix,'monitor_enabled',self.hear.get()),font=('Consolas',10),bg=BG,fg='#40cba8',activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
         self.pin=tk.BooleanVar(value=False)
         tk.Checkbutton(tools,text='PIN WINDOW',variable=self.pin,command=lambda:root.attributes('-topmost',self.pin.get()),font=('Consolas',10),bg=BG,fg=MUTED,activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
-        self.hint=self.text(root,'Click to play / right-click to rename or remove / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,4))
+        self.hint=self.text(root,'Click to play / right-click to edit pad or keybind / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,4))
         self.health=self.text(root,'Audio idle',MUTED);self.health.pack(anchor='w',padx=23,pady=(0,7))
         area=tk.Frame(root,bg=BG);area.pack(fill='both',expand=True,padx=22,pady=(0,16))
         self.canvas=tk.Canvas(area,bg=BG,highlightthickness=0)
@@ -504,7 +554,7 @@ class Board:
         def stream(st):
             return 'active' if st is not None and getattr(st,'active',False) else 'not active'
         info=[
-            'Soundboard 1.0.6 — audio check (no audio is recorded or uploaded)',
+            'Soundboard 1.0.7 — audio check (no audio is recorded or uploaded)',
             f'Route: {self.route} | Mic: {self.active_mic or "none"}',
             f'Active output: {self.active_output or "none"}',
             f'Listening output: {self.active_listen or "none"}',
@@ -575,6 +625,9 @@ class Board:
             if self.resize_job:self.root.after_cancel(self.resize_job)
             self.resize_job=self.root.after(100,self.draw)
     def draw(self):
+        if self.resize_job is not None:
+            try:self.root.after_cancel(self.resize_job)
+            except tk.TclError:pass
         self.resize_job=None
         for child in self.grid.winfo_children():child.destroy()
         self.padwidgets={}; cols=self.pad_cols;s=self.pad_size
@@ -590,11 +643,12 @@ class Board:
             cv.create_line(11,11,s-11,11,fill='#46485a',width=2,tags='bevel')
             cv.create_line(11,s-12,s-11,s-12,fill='#0b0b15',width=2,tags='bottom')
             cv.create_rectangle(s-24,17,s-13,23,fill='#353646',outline='',tags='led')
-            shortcut=KEYS[i].upper() if i<len(KEYS) else 'PAD'
-            cv.create_text(14,20,text=f'{i+1:02}   {shortcut}',font=('Consolas',9,'bold'),fill='#a8a8bc',anchor='w',tags='hotkey')
-            cv.create_text(s/2,s*.52,text=(row['label'] if len(row['label'])<=42 else row['label'][:39]+'...'),font=('Bahnschrift',max(10,min(14,s//10)),'bold'),fill='#dadbe9',width=s-21,justify='center',tags='label')
+            shortcut=compact_keybind(valid_keybind(row))
+            cv.create_text(14,18,text=f'{i+1:02}',font=('Consolas',8,'bold'),fill='#a8a8bc',anchor='w',tags='number')
+            cv.create_text(s/2,s*.27,text=shortcut,font=('Consolas',max(7,min(10,(s-16)//max(1,len(shortcut)))),'bold'),fill='#a8a8bc',tags='hotkey')
+            cv.create_text(s/2,s*.56,text=(row['label'] if len(row['label'])<=42 else row['label'][:39]+'...'),font=('Bahnschrift',max(10,min(14,s//10)),'bold'),fill='#dadbe9',width=s-21,justify='center',tags='label')
             cv.create_text(s/2,s-23,text=f'{row["seconds"]:.1f}s',font=('Consolas',8),fill='#818399',tags='duration')
-            cv.bind('<Button-1>',lambda e,r=row:self.hit(r))
+            cv.bind('<Button-1>',lambda e,r=row:self.hit_mouse(e,r))
             cv.bind('<Button-3>',lambda e,r=row:self.context(e,r))
             self.padwidgets[ident]=(cv,color,None)
         self.count.config(text=f'{len(self.rows):02} PADS  /  BANK A')
@@ -612,6 +666,7 @@ class Board:
             cv.itemconfigure('bevel',fill='#ffffff' if flash else color)
             cv.itemconfigure('label',fill='#111018' if flash else '#ffffff')
             cv.itemconfigure('hotkey',fill='#111018' if flash else '#f9f7fd')
+            cv.itemconfigure('number',fill='#111018' if flash else '#f9f7fd')
             cv.itemconfigure('duration',fill='#111018' if flash else '#f9f7fd')
         else:
             cv.itemconfigure('rim',fill='#262735',outline='#3b3d50',width=2)
@@ -620,6 +675,7 @@ class Board:
             cv.itemconfigure('bevel',fill='#46485a')
             cv.itemconfigure('label',fill='#dadbe9')
             cv.itemconfigure('hotkey',fill='#a8a8bc')
+            cv.itemconfigure('number',fill='#a8a8bc')
             cv.itemconfigure('duration',fill='#818399')
     def paint_states(self):
         now=time.monotonic()
@@ -630,6 +686,8 @@ class Board:
             else:self.pending_pad=None
         for ident in self.padwidgets:
             self.paint_pad(ident,ident==active,(1+self.flash_seq%2) if ident==active and now<self.flash_until else 0)
+    def hit_mouse(self,event,row):
+        event.widget.focus_set();self.hit(row)
     def hit(self,row):
         if self.route=='off' and not self.activate(False):return
         ident=row['id']
@@ -654,9 +712,50 @@ class Board:
         self.hint.config(text='Pads stopped. Mic routing unchanged.')
     def context(self,event,row):
         m=tk.Menu(self.root,tearoff=False,bg=PANEL,fg=TEXT)
+        m.add_command(label='Set keybind…',command=lambda:self.set_keybind(row))
+        m.add_command(label='Clear keybind',command=lambda:self.assign_keybind(row,None))
+        m.add_separator()
         m.add_command(label='Rename pad',command=lambda:self.rename(row))
         m.add_command(label='Remove from deck',command=lambda:self.remove(row))
         m.tk_popup(event.x_root,event.y_root)
+    def assign_keybind(self,row,value):
+        key=normalize_keybind(value)
+        if key:
+            conflict=next((r for r in self.rows if r['id']!=row['id'] and valid_keybind(r)==key),None)
+            if conflict:raise ValueError(f'{key} is already assigned to {conflict["label"]}. Clear that pad first.')
+        row['keybind']=key
+        save_catalog(self.rows);self.draw()
+        self.hint.config(text=f'{row["label"]} / keybind: {key or "unbound"}')
+    def set_keybind(self,row):
+        dlg=tk.Toplevel(self.root);dlg.title('Set pad keybind');dlg.transient(self.root)
+        dlg.configure(bg=PANEL,padx=22,pady=18);dlg.resizable(False,False)
+        tk.Label(dlg,text=row['label'],font=('Bahnschrift',17,'bold'),fg=TEXT,bg=PANEL,wraplength=380).pack()
+        tk.Label(dlg,text='Press a letter, number, or F1–F12 with optional Ctrl, Alt, or Shift.',fg=MUTED,bg=PANEL,wraplength=380,justify='center').pack(pady=(8,10))
+        pending=[valid_keybind(row)]
+        key_label=tk.Label(dlg,text=pending[0] or 'UNBOUND',font=('Consolas',22,'bold'),fg='#40cba8',bg='#0b0c13',padx=25,pady=12);key_label.pack(fill='x')
+        feedback=tk.Label(dlg,text='Escape cancels. Shortcuts work only while Soundboard is focused.',fg=MUTED,bg=PANEL,wraplength=380,justify='center');feedback.pack(pady=9)
+        buttons=tk.Frame(dlg,bg=PANEL);buttons.pack(fill='x')
+        def commit():
+            try:self.assign_keybind(row,pending[0])
+            except ValueError as exc:feedback.config(text=str(exc),fg='#ff69c6');return
+            dlg.destroy()
+        def clear():
+            self.assign_keybind(row,None);dlg.destroy()
+        save=self.button(buttons,'ASSIGN',commit,'#286958');save.pack(side='left',expand=True,fill='x',padx=4)
+        self.button(buttons,'CLEAR',clear).pack(side='left',expand=True,fill='x',padx=4)
+        self.button(buttons,'CANCEL',dlg.destroy).pack(side='left',expand=True,fill='x',padx=4)
+        def capture(event):
+            if event.keysym=='Escape':dlg.destroy();return 'break'
+            value=event_keybind(event)
+            if value:
+                pending[0]=value;key_label.config(text=value)
+                conflict=next((r for r in self.rows if r['id']!=row['id'] and valid_keybind(r)==value),None)
+                save.config(state='disabled' if conflict else 'normal')
+                feedback.config(text=(f'Already assigned to {conflict["label"]}. Clear that pad first.' if conflict else 'Ready to assign.'),fg='#ff69c6' if conflict else '#40cba8')
+            return 'break'
+        dlg.bind('<KeyPress>',capture)
+        dlg.protocol('WM_DELETE_WINDOW',dlg.destroy);dlg.update_idletasks();dlg.grab_set();dlg.focus_set()
+        self.root.wait_window(dlg)
     def rename(self,row):
         name=simpledialog.askstring('Rename pad','New label:',initialvalue=row['label'],parent=self.root)
         if name and name.strip():row['label']=name.strip()[:80];save_catalog(self.rows);self.draw()
@@ -674,7 +773,7 @@ class Board:
                 start,end=[float(v.strip()) for v in trim.split(',')]
                 self.rows.append(import_clip(p,start,end))
             except Exception as e:errors.append(f'{Path(p).name}: {e}')
-        save_catalog(self.rows);self.draw()
+        migrate_keybinds(self.rows);save_catalog(self.rows);self.draw()
         self.hint.config(text='Imported audio. Each new pad is limited to 180 seconds and peak-limited.')
         if errors:messagebox.showwarning('Import issues','\n'.join(errors))
     def update_shared(self):
@@ -728,12 +827,14 @@ class Board:
             except Exception as exc:messagebox.showerror('Cannot restart',str(exc));return
             self.close()
     def key(self,e):
-        if isinstance(e.widget,(tk.Entry,ttk.Combobox,tk.Scale)):return
-        if e.keysym=='Escape':self.stop_pads();return
-        k=e.keysym.lower()
-        if k in KEYS and len(k)==1:
-            i=KEYS.index(k)
-            if i<len(self.rows):self.hit(self.rows[i]);return 'break'
+        # No app-wide OS hotkey hook: Tk events only when the deck has focus.
+        if self.root.grab_current() is not None:return
+        if isinstance(e.widget,(tk.Entry,tk.Text,tk.Spinbox,tk.Scale,ttk.Entry,ttk.Combobox,ttk.Spinbox)):return
+        if e.keysym=='Escape':self.stop_pads();return 'break'
+        value=event_keybind(e)
+        if value:
+            row=next((r for r in self.rows if valid_keybind(r)==value),None)
+            if row:self.hit(row);return 'break'
     def tick(self):
         self.paint_states()
         m=self.mix
@@ -748,8 +849,12 @@ class Board:
         self.health.config(text=health)
         if self.mix.error:
             err=self.mix.error;self.disconnect();self.mix.error='';self.hint.config(text='Audio stopped: '+err)
-        self.root.after(25,self.tick)
+        self.tick_job=self.root.after(25,self.tick)
     def close(self):
+        for job in (self.resize_job,self.tick_job):
+            if job is not None:
+                try:self.root.after_cancel(job)
+                except tk.TclError:pass
         try:
             p=ROOT/'levels.json';p.write_text(json.dumps({k:getattr(self.mix,k) for k in ('mic_gain','pad_gain','master')}))
         except Exception:pass

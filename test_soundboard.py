@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
     root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==0
     with patch.object(deck.messagebox,'showinfo'),patch.object(deck.messagebox,'askyesno',return_value=False):
         b.finish_update(None,None)
-        b.finish_update(dict(version='v1.0.7',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.7',asset=None),None)
+        b.finish_update(dict(version='v1.0.8',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.8',asset=None),None)
     assert deck.load_catalog()==[];b.close()
     def point(name):
         deck.ROOT=Path(temp)/name;deck.ROOT.mkdir()
@@ -37,7 +37,9 @@ with tempfile.TemporaryDirectory() as temp:
     deck.save_catalog(rows+retired)
     prior=deck.CATALOG.read_bytes()
     levels=deck.ROOT/'levels.json';levels.write_text('{"mic_gain":1.73,"pad_gain":0.08,"master":0.95}')
+    deck.migrate_keybinds(rows)
     assert deck.load_catalog()==rows and (deck.ROOT/'catalog.before-starter-retirement.json').read_bytes()==prior
+    assert all(r['keybind']==deck.KEYS[i].upper() for i,r in enumerate(rows))
     assert len(list(deck.CLIPS.glob('*.wav')))==53
     assert deck.load_catalog()==rows
     # Stereo opposite-phase regression: old mono average yielded only coherent initial click.
@@ -100,6 +102,32 @@ with tempfile.TemporaryDirectory() as temp:
     b.mix.render(deck.BLOCK);b.paint_states()
     while b.mix.active_id:b.mix.render(deck.BLOCK)
     b.paint_states();assert not any(v[2][0] for v in b.padwidgets.values())
+    # Existing shortcuts are stable by id; assignments allow letters/numbers/F keys/modifiers.
+    b.assign_keybind(slip,'ctrl+shift+F6')
+    assert slip['keybind']=='Ctrl+Shift+F6'
+    try:b.assign_keybind(pink,'Ctrl+Shift+F6');raise AssertionError('Duplicate keybind accepted')
+    except ValueError:pass
+    assert pink['keybind']=='1'
+    old_pending=b.pending_pad
+    entry=deck.ttk.Entry(root)
+    assert b.key(SimpleNamespace(widget=entry,keysym='F6',keycode=117,state=5)) is None
+    assert b.pending_pad==old_pending
+    b.key(SimpleNamespace(widget=root,keysym='F6',keycode=117,state=5));assert b.pending_pad==slip['id']
+    b.mix.render(deck.BLOCK);assert b.mix.active_id==slip['id']
+    modal=tk.Toplevel(root);modal.grab_set()
+    assert b.key(SimpleNamespace(widget=root,keysym='Escape',state=0)) is None and b.mix.active_id==slip['id']
+    modal.grab_release();modal.destroy()
+    b.key(SimpleNamespace(widget=root,keysym='Escape',state=0));b.mix.render(deck.BLOCK);assert b.mix.active_id is None
+    assert deck.event_keybind(SimpleNamespace(keysym='exclam',keycode=49,state=1))=='Shift+1'
+    assert deck.event_keybind(SimpleNamespace(keysym='a',keycode=65,state=0x20000))=='Alt+A'
+    try:deck.normalize_keybind('Escape');raise AssertionError('Esc assigned')
+    except ValueError:pass
+    b.assign_keybind(slip,None);assert slip['keybind'] is None
+    b.assign_keybind(pink,'F12');pink['label']='Renamed custom';b.rows.reverse();deck.save_catalog(b.rows)
+    restored=deck.load_catalog()
+    assert next(r for r in restored if r['id']==pink['id'])['keybind']=='F12'
+    assert next(r for r in restored if r['id']==slip['id'])['keybind'] is None
+    assert len({r['keybind'] for r in restored if r['keybind']})==sum(r['keybind'] is not None for r in restored)
     b.diagnostics();assert any(isinstance(w,tk.Toplevel) for w in root.winfo_children())
     b.close()
     assert json.loads(levels.read_text())==dict(mic_gain=1.73,pad_gain=.08,master=.95)
@@ -117,7 +145,7 @@ with tempfile.TemporaryDirectory() as temp:
     point('older-empty');deck.save_catalog([]);assert deck.load_catalog()==[] and not list(deck.CLIPS.iterdir())
     point('orphan');(deck.CLIPS/'custom.wav').write_bytes(sample);assert deck.load_catalog()==[]
     # Official release format, digest required, only verified app file extracted.
-    v='v1.0.7';name='Soundboard-Windows-x64-'+v+'.zip'
+    v='v1.0.8';name='Soundboard-Windows-x64-'+v+'.zip'
     asset_url='https://github.com/lyopz/Soundboard/releases/download/'+v+'/'+name
     release=dict(tag_name=v,html_url='https://github.com/lyopz/Soundboard/releases/tag/'+v,assets=[dict(name=name,size=123,browser_download_url=asset_url,digest='sha256:'+'a'*64)])
     info=updater.release_info(release);assert info['asset']['size']==123
@@ -142,7 +170,7 @@ with tempfile.TemporaryDirectory() as temp:
         stage=personal/'updates'/name;stage.mkdir()
         (stage/'Updater.exe').write_bytes(b'MZlocalhelper')
         new=b'MZnew';(stage/'Soundboard.new.exe').write_bytes(new)
-        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.7',exe_sha256=hashlib.sha256(new).hexdigest())))
+        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.8',exe_sha256=hashlib.sha256(new).hexdigest())))
         return stage
     with patch.dict(os.environ,{'LOCALAPPDATA':str(local)}):
         stage=make_stage('stage-mock-fail')
@@ -158,4 +186,4 @@ with tempfile.TemporaryDirectory() as temp:
             updater.apply_update(stage,personal)
             assert target.read_bytes()==b'MZnew' and (stage/'previous.exe').read_bytes()==b'MZold' and launched.called
         assert catalog.read_text()=='[]'
-print('Passed: fresh zero; 26 generated retired/27 personal retained; catalog backup and files retained; stereo and quiet import; full variable-frame pad and monitor; true 200% gain and limiter, slider/persistence; 12 FX; pad hotkeys; diagnostic UI; release digest/URL/archive validation and mocked atomic apply/rollback; no real audio or update execution.')
+print('Passed: fresh zero; 26 generated retired/27 personal retained; catalog backup and files retained; stereo and quiet import; full variable-frame pad and monitor; true 200% gain and limiter, slider/persistence; 12 FX; pad hotkeys including custom combos, conflict, editor/modal exclusion, Esc, persistence; diagnostic UI; release digest/URL/archive validation and mocked atomic apply/rollback; no real audio or update execution.')
