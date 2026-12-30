@@ -55,7 +55,7 @@ def download_asset(info,path,progress=lambda done,total:None):
     name=f'Soundboard-Windows-x64-{tag}.zip'
     expected=f'https://github.com/{shared.REPO}/releases/download/{tag}/{name}'
     if not VERSION_RE.fullmatch(tag) or a['name']!=name or a['url']!=expected or not HEX.fullmatch(a['sha256']) or not 0<a['size']<=MAX_ZIP:raise ValueError('Unsupported release asset')
-    req=urllib.request.Request(expected,headers={'User-Agent':'Soundboard/1.0.8'})
+    req=urllib.request.Request(expected,headers={'User-Agent':'Soundboard/1.0.9'})
     opener=urllib.request.build_opener(LimitedRedirect())
     total=0;h=hashlib.sha256()
     with opener.open(req,timeout=45) as r,open(path,'wb') as f:

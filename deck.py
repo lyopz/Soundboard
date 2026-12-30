@@ -1,5 +1,5 @@
 import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time, re
-import shared, updater, hotkeys
+import shared, updater, hotkeys, beat_engine, beat_lab
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, simpledialog, messagebox
@@ -178,10 +178,10 @@ def find_ffmpeg():
     if link.is_file():return str(link)
     return next((str(p) for p in (win/'Packages').glob('Gyan.FFmpeg_*/ffmpeg*/bin/ffmpeg.exe') if p.is_file()),None)
 
-def import_clip(path,start=0.,end=180.):
+def import_clip(path,start=0.,end=180.,dest_dir=None,max_seconds=180):
     start=float(start);end=float(end)
-    if not 0<=start<end or end-start>180:raise ValueError('Trim range must be positive and no longer than 180 seconds')
-    ident='local_'+uuid.uuid4().hex;out=CLIPS/(ident+'.wav')
+    if not 0<=start<end or end-start>max_seconds:raise ValueError(f'Trim range must be positive and no longer than {max_seconds} seconds')
+    ident='local_'+uuid.uuid4().hex;out=(Path(dest_dir) if dest_dir is not None else CLIPS)/(ident+'.wav')
     ff=find_ffmpeg()
     try:
         samples=None
@@ -191,9 +191,10 @@ def import_clip(path,start=0.,end=180.):
         if samples is None:
             if not ff:raise ValueError('FFmpeg not found. Run Setup or import PCM16 WAV.')
             # Decode stereo rather than pre-mixing to mono, then fold safely.
-            cmd=[ff,'-nostdin','-hide_banner','-loglevel','error','-ss',str(start),'-i',str(path),'-t',str(end-start),'-vn','-ac','2','-ar',str(RATE),'-c:a','pcm_s16le',str(out)]
+            cmd=[ff,'-nostdin','-hide_banner','-loglevel','error','-ss',str(start),'-protocol_whitelist','file,pipe','-i',str(path),'-t',str(end-start),'-vn','-ac','2','-ar',str(RATE),'-c:a','pcm_s16le',str(out)]
             proc=subprocess.run(cmd,check=True,timeout=90,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),capture_output=True)
             samples=load_clip(out)
+        samples=samples[:round(max_seconds*RATE)]
         if not len(samples):raise ValueError('Trim contains no audio; choose a range within the source duration.')
         peak,rms=audio_stats(samples)
         if peak<.00015 or rms<.00002:raise ValueError('The selected audio is silent; use a different source or trim.')
@@ -240,6 +241,7 @@ class SampleFIFO:
 class Mixer:
     def __init__(self):
         self.commands=queue.SimpleQueue()
+        self.beat=beat_engine.BeatEngine()
         self.micq=SampleFIFO(12)
         self.clip=None;self.pos=0;self.active_id=None
         self.mic_gain=1.25; self.pad_gain=.35; self.master=.95; self.muted=False
@@ -327,7 +329,6 @@ class Mixer:
         self.monitor_callbacks+=1
         if getattr(status,'output_underflow',False):self.monitor_underflows+=1
         a,_=self.monitorq.read(frames)
-        if not self.monitor_enabled:a.fill(0)
         outdata[:]=a[:,None]
         self.monitor_level=float(np.max(np.abs(a))) if len(a) else 0.
         self.last_monitor_peak=max(self.last_monitor_peak,self.monitor_level)
@@ -352,12 +353,15 @@ class Mixer:
             pad[:n]=self.clip[self.pos:self.pos+n]*self.pad_gain
             y+=pad;self.pos+=n;self.pad_frames+=n
             if self.pos>=len(self.clip):self.clip=None;self.active_id=None
-        a=np.clip(pad*self.master,-.82,.82)
-        self.pad_level=float(np.max(np.abs(a))) if len(a) else 0.
+        pad_only=np.clip(pad*self.master,-.82,.82)
+        self.pad_level=float(np.max(np.abs(pad_only))) if len(pad_only) else 0.
         self.last_pad_peak=max(self.last_pad_peak,self.pad_level)
+        beat=self.beat.render(frames)  # one sample-clock render, shared by both buses
+        if not self.live or self.beat.send_to_cable:y+=beat
         if self.monitor is not None:
-            if not self.monitor_enabled:a.fill(0)
-            self.monitorq.feed(a)
+            # HEAR PADS affects pad monitoring only, not the Beat Lab preview.
+            local=(pad if self.monitor_enabled else np.zeros(frames,np.float32))+beat
+            self.monitorq.feed(beat_engine.soft_limit(local*self.master))
         y=y*self.master
         a=np.abs(y);y=np.where(a>.65,np.sign(y)*(.65+.17*np.tanh((a-.65)/.17)),y).astype(np.float32)
         self.level=float(np.max(np.abs(y))) if len(y) else 0.
@@ -398,6 +402,7 @@ class Mixer:
                 try:stream.stop();stream.close()
                 except Exception:pass
         self.input=self.output=self.monitor=None;self.live=False
+        self.beat.force_stop()
         self.monitorq=SampleFIFO(12)
         self.clip=None;self.active_id=None
         self.commands=queue.SimpleQueue();self.micq=SampleFIFO(12)
@@ -463,7 +468,7 @@ class Board:
             for k,limit in [('mic_gain',3),('pad_gain',2),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
-        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.tick_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None;self.pad_lock=hotkeys.GlobalHotkeys();self.lock_keys={};self.lock_skipped=[]
+        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.tick_job=None;self.closed=False;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None;self.pad_lock=hotkeys.GlobalHotkeys();self.lock_keys={};self.lock_skipped=[]
         root.title('Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
@@ -475,12 +480,19 @@ class Board:
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
         tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.8',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.9',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         self.lockbtn=self.button(self.top,'PAD LOCK OFF',self.toggle_pad_lock,'#333344')
         self.lockbtn.pack(side='right',padx=6)
         tk.Label(self.top,text='Ctrl+Alt+F11 unlocks',bg=BG,fg=MUTED,font=('Consolas',9)).pack(side='right',padx=4)
-        bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
+        self.beatstatus=tk.Label(self.top,text='',bg=BG,fg='#40e3c0',font=('Consolas',9,'bold'));self.beatstatus.pack(side='right',padx=4)
+        style.configure('TNotebook',background=BG,borderwidth=0)
+        style.configure('TNotebook.Tab',background='#232636',foreground=MUTED,padding=(18,7),font=('Consolas',10,'bold'))
+        style.map('TNotebook.Tab',background=[('selected','#3a4055')],foreground=[('selected',TEXT)])
+        self.tabs=ttk.Notebook(root);self.tabs.pack(fill='both',expand=True,padx=12,pady=(0,8))
+        self.padpage=tk.Frame(self.tabs,bg=BG);self.beatpage=tk.Frame(self.tabs,bg=BG)
+        self.tabs.add(self.padpage,text='SOUNDBOARD');self.tabs.add(self.beatpage,text='BEAT LAB')
+        bar=tk.Frame(self.padpage,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
         self.micvar=tk.StringVar();self.outvar=tk.StringVar()
         for col in (1,3):bar.columnconfigure(col,weight=1)
         self.text(bar,'MIC INPUT',MUTED).grid(row=0,column=0,sticky='w',padx=(0,8))
@@ -498,7 +510,7 @@ class Board:
         self.outbox.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
         self.button(bar,'LOCAL TEST',self.local_test,'#34586b').grid(row=2,column=0,columnspan=2,sticky='ew',pady=(8,0),padx=(0,5))
         self.button(bar,'AUDIO CHECK',self.diagnostics,'#34586b').grid(row=2,column=2,columnspan=3,sticky='ew',pady=(8,0))
-        mixbar=tk.Frame(root,bg=PANEL,padx=12,pady=8);mixbar.pack(fill='x',padx=22,pady=(0,10))
+        mixbar=tk.Frame(self.padpage,bg=PANEL,padx=12,pady=8);mixbar.pack(fill='x',padx=22,pady=(0,10))
         for label,prop in [('MIC BOOST %','mic_gain'),('PADS','pad_gain'),('MASTER','master')]:
             frame=tk.Frame(mixbar,bg=PANEL);frame.pack(side='left',fill='x',expand=True,padx=5)
             self.text(frame,label,MUTED).pack(anchor='w')
@@ -518,7 +530,7 @@ class Board:
             cv=tk.Canvas(meter,width=90,height=9,bg='#262632',highlightthickness=0);cv.pack()
             fill=cv.create_rectangle(0,0,0,9,fill=color,outline='')
             self.meters[prop]=(cv,fill)
-        tools=tk.Frame(root,bg=BG);tools.pack(fill='x',padx=22,pady=(0,6))
+        tools=tk.Frame(self.padpage,bg=BG);tools.pack(fill='x',padx=22,pady=(0,6))
         self.count=self.text(tools,'',MUTED);self.count.pack(side='left')
         self.button(tools,'+ ADD AUDIO',self.add,'#26475b').pack(side='right',padx=4)
         self.update_btn=self.button(tools,'UPDATE',self.update_shared,'#26475b')
@@ -528,9 +540,9 @@ class Board:
         tk.Checkbutton(tools,text='HEAR PADS',variable=self.hear,command=lambda:setattr(self.mix,'monitor_enabled',self.hear.get()),font=('Consolas',10),bg=BG,fg='#40cba8',activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
         self.pin=tk.BooleanVar(value=False)
         tk.Checkbutton(tools,text='PIN WINDOW',variable=self.pin,command=lambda:root.attributes('-topmost',self.pin.get()),font=('Consolas',10),bg=BG,fg=MUTED,activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
-        self.hint=self.text(root,'Click to play / right-click to edit pad or keybind / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,4))
-        self.health=self.text(root,'Audio idle',MUTED);self.health.pack(anchor='w',padx=23,pady=(0,7))
-        area=tk.Frame(root,bg=BG);area.pack(fill='both',expand=True,padx=22,pady=(0,16))
+        self.hint=self.text(self.padpage,'Click to play / right-click to edit pad or keybind / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,4))
+        self.health=self.text(self.padpage,'Audio idle',MUTED);self.health.pack(anchor='w',padx=23,pady=(0,7))
+        area=tk.Frame(self.padpage,bg=BG);area.pack(fill='both',expand=True,padx=22,pady=(0,16))
         self.canvas=tk.Canvas(area,bg=BG,highlightthickness=0)
         scroll=ttk.Scrollbar(area,command=self.canvas.yview);scroll.pack(side='right',fill='y')
         self.canvas.pack(side='left',fill='both',expand=True);self.canvas.configure(yscrollcommand=scroll.set)
@@ -541,14 +553,21 @@ class Board:
         root.bind('<KeyPress>',self.key)
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.draw()
+        self.lab=beat_lab.BeatLab(self.beatpage,self,ROOT,import_clip,load_clip)
+        self.tabs.bind('<<NotebookTabChanged>>',self.tab_changed)
         self.tick()
     def text(self,parent,text,fg=TEXT):
         return tk.Label(parent,text=text,font=('Consolas',10,'bold'),bg=parent.cget('bg'),fg=fg)
     def button(self,parent,text,fn,color='#2a2a38'):
         return tk.Button(parent,text=text,command=fn,bg=color,fg=TEXT,activebackground='#575767',activeforeground=TEXT,font=('Consolas',10,'bold'),relief='flat',borderwidth=0,padx=10,pady=6,cursor='hand2')
+    def tab_changed(self,_event=None):
+        if self.tabs.select()==str(self.beatpage):self.unlock_for_edit()
+        # Never change audio route or restart a beat when switching tabs.
     def toggle_pad_lock(self):
         if self.pad_lock.active or self.lock_keys:
             self.disable_pad_lock();return
+        if self.tabs.select()!=str(self.padpage):
+            messagebox.showinfo('PAD LOCK','Return to the Soundboard tab to enable pad keys.');return
         if self.update_btn.cget('state')=='disabled':
             messagebox.showinfo('PAD LOCK','Wait until the update check or download finishes.');return
         bindings=[(valid_keybind(r),r['id']) for r in self.rows if valid_keybind(r)]
@@ -616,7 +635,7 @@ class Board:
         def stream(st):
             return 'active' if st is not None and getattr(st,'active',False) else 'not active'
         info=[
-            'Soundboard 1.0.8 — audio check (no audio is recorded or uploaded)',
+            'Soundboard 1.0.9 — audio check (no audio is recorded or uploaded)',
             f'Route: {self.route} | Mic: {self.active_mic or "none"}',
             f'Active output: {self.active_output or "none"}',
             f'Listening output: {self.active_listen or "none"}',
@@ -682,6 +701,7 @@ class Board:
     def wheel(self,e):
         self.canvas.yview_scroll(-int(e.delta/120),'units')
     def resize_pads(self,e):
+        if self.closed:return
         self.canvas.itemconfigure(self.win,width=e.width)
         cols=max(5,min(8,e.width//123))
         size=max(86,(e.width-cols*8-8)//cols)
@@ -690,6 +710,7 @@ class Board:
             if self.resize_job:self.root.after_cancel(self.resize_job)
             self.resize_job=self.root.after(100,self.draw)
     def draw(self):
+        if self.closed:return
         if self.resize_job is not None:
             try:self.root.after_cancel(self.resize_job)
             except tk.TclError:pass
@@ -905,7 +926,11 @@ class Board:
         # No app-wide OS hotkey hook: Tk events only when the deck has focus.
         if self.root.grab_current() is not None:return
         if isinstance(e.widget,(tk.Entry,tk.Text,tk.Spinbox,tk.Scale,ttk.Entry,ttk.Combobox,ttk.Spinbox)):return
-        if e.keysym=='Escape':self.stop_pads();return 'break'
+        if e.keysym=='Escape':
+            self.stop_pads()
+            if self.tabs.select()==str(self.beatpage):self.lab.stop()
+            return 'break'
+        if self.tabs.select()!=str(self.padpage):return
         value=event_keybind(e)
         if value:
             if self.lock_keys and value==hotkeys.EMERGENCY:
@@ -914,7 +939,10 @@ class Board:
             row=next((r for r in self.rows if valid_keybind(r)==value),None)
             if row:self.hit(row);return 'break'
     def tick(self):
+        if self.closed:return
         self.poll_pad_lock()
+        self.lab.tick()
+        self.beatstatus.config(text=('BEAT CABLE' if self.mix.beat.send_to_cable else 'BEAT LOCAL') if self.mix.beat.active else '')
         # A modal or focused editor must never retain globally registered keys.
         if self.lock_keys and self.root.grab_current() is not None:self.unlock_for_edit()
         self.paint_states()
@@ -932,7 +960,9 @@ class Board:
             err=self.mix.error;self.disable_pad_lock('Audio error');self.disconnect();self.mix.error='';self.hint.config(text='Audio stopped: '+err)
         self.tick_job=self.root.after(25,self.tick)
     def close(self):
+        self.closed=True
         self.pad_lock.stop()
+        self.lab.close()
         for job in (self.resize_job,self.tick_job):
             if job is not None:
                 try:self.root.after_cancel(job)
@@ -960,7 +990,8 @@ if __name__=='__main__':
     if '--self-test' in sys.argv:
         root.withdraw();root.update()
         assert all(load_clip(CLIPS/(row['id']+'.wav')).size for row in board.rows)
-        assert board.outs
+        assert board.outs and len(board.tabs.tabs())==2 and len(board.lab.padwidgets)==128
+        assert not board.mix.beat.active and not board.mix.beat.send_to_cable and not board.pad_lock.active
         board.close();sys.exit(0)
     root.mainloop()
 

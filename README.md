@@ -6,7 +6,7 @@
 
 ## Download & install
 
-1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.8.zip** (not the source code ZIP).
+1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.9.zip** (not the source code ZIP).
 2. Extract the **whole ZIP** into a folder and double-click **Setup.exe** (or Install.cmd).
 3. Setup copies the app to your profile, creates shortcuts, installs FFmpeg via Windows Package Manager if missing, and downloads the official signed VB-CABLE driver if needed. Approve the vendor administrator prompt and click Install Driver. Restart if requested. Setup never changes your default devices or reboots automatically.
 4. Open **Soundboard** from your Desktop or Start menu. The Windows app is independently produced and not code-signed; verify the release's SHA-256 before installing. The VB-Audio driver is separately signature-checked.
@@ -65,3 +65,11 @@ Nothing records or uploads your audio. Personal clips, catalog, and levels live 
 ## Build from source
 
 Install Python 3.13 x64, run build.ps1 after reviewing it, and install FFmpeg and the official [VB-CABLE](https://vb-audio.com/Cable/) driver for Live Mic. See third-party notices included with the release.
+
+## Beat Lab
+
+Switch to the separate **BEAT LAB** tab to create your own local beats with imported samples. The board starts empty and no music or sound files are included. Import a sample (up to 15 seconds); use + TRACK to reuse any sample from your own local library. Up to eight tracks, each with sixteen toggleable sixteenth-note steps, per-track levels and a 40–240 BPM tempo. A track name plays its sample manually; right-click to rename the sample or remove the track without deleting the file. Set LAB VOL and press PLAY/STOP to loop your board. Switching tabs keeps the beat, pad library and audio route running.
+
+Use **SAVE BOARD** to name a complete board (sample assignments, steps, BPM and levels), choose a saved board in the local picker and LOAD it later. Working draft changes are stored locally, not uploaded. Saved named boards and imported samples remain separate from the Soundboard pad library in %LOCALAPPDATA%/Soundboard/beat_lab. Updating the application does not replace these directories.
+
+Beat Lab playback is local-only by default. Start Live Mic in Soundboard first if you intentionally want to share a beat. Then enable **SEND TO CABLE** in Beat Lab and confirm; it mixes the beat once into the same virtual microphone alongside your voice and pads. Turning the toggle off returns to local-only monitoring without restarting playback. If you are live with no listening output, choose your actual headset first. The cable toggle starts off on every launch and resets when you restart audio routing; boards never autoplay. The global output limiter still applies to the mixed audio. Use your own authorized audio only.
