@@ -59,8 +59,8 @@ with tempfile.TemporaryDirectory() as temp:
     bank_width=next(iter(b.padwidgets.values()))[0].cget('width');b.change_bank(1);assert list(b.padwidgets)==[r['id'] for r in b.rows[64:]] and b.padwidgets[b.rows[69]['id']][2][0];assert next(iter(b.padwidgets.values()))[0].cget('width')==bank_width and len(b.grid.winfo_children())==64
     b.change_bank(-1);assert b.pad_bank==0 and len(b.padwidgets)==64
     # Beat tab remains independent; board is restored and tab switch keeps playing.
-    assert b.lab.active_board=='Personal Board' and b.lab.bpm==132 and b.lab.tracks==[t]
-    b.tabs.select(b.beatpage);b.tab_changed();b.lab.play();b.mix.render(deck.BLOCK)
+    assert b.lab.editor.active_board=='Personal Board' and b.lab.editor.bpm==132 and b.lab.editor.tracks==[t]
+    b.tabs.select(b.beatpage);b.tab_changed();b.lab.editor.play();b.mix.render(deck.BLOCK)
     frame=b.mix.beat.frame;assert b.mix.beat.active
     b.tabs.select(b.padpage);b.tab_changed()
     assert b.mix.beat.active and b.mix.beat.frame==frame and b.route=='preview'

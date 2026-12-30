@@ -29,7 +29,7 @@ class BeatEngine:
         self.commands=queue.SimpleQueue()
         self.active=False;self.send_to_cable=False
         self.frame=0;self.next_step_frame=0.;self.step=0;self.playhead=-1
-        self.voices={};self.level=0.
+        self.voices={};self.level=0.;self.performance_voices={};self.performance_active=frozenset();self.performance_master=.65
     def configure(self,bpm,master,tracks):
         # Immutable snapshot; callback reads it once for each block.
         bpm=int(bounded_float(bpm,MIN_BPM,MAX_BPM));master=bounded_float(master,0,1.5)
@@ -41,10 +41,14 @@ class BeatEngine:
     def play(self):self.commands.put('play')
     def stop(self):self.commands.put('stop')
     def audition(self,track_id):self.commands.put(('audition',track_id))
+    def performance_play(self,slot,sample,gain):
+        if len(sample) and len(sample)<=RATE*MAX_SAMPLE_SECONDS:self.commands.put(('performance',int(slot),sample,bounded_float(gain,0,1.5)))
+    def stop_performance(self):self.commands.put('performance_stop')
+    def set_performance_master(self,value):self.performance_master=bounded_float(value,0,1.5)
     def force_stop(self):
         # Used only after output stream closes or before it opens.
         self.commands=queue.SimpleQueue()
-        self.active=False;self.send_to_cable=False;self.voices={}
+        self.active=False;self.send_to_cable=False;self.voices={};self.performance_voices={};self.performance_active=frozenset()
         self.frame=0;self.next_step_frame=0.;self.step=0;self.playhead=-1;self.level=0.
     def set_send(self,enabled):self.send_to_cable=bool(enabled)
     def _mix_segment(self,out,pos,end,gains):
@@ -68,6 +72,12 @@ class BeatEngine:
                 self.active=True;self.frame=0;self.next_step_frame=0.;self.step=0;self.playhead=-1;self.voices={}
             elif cmd=='stop':
                 self.active=False;self.voices={};self.playhead=-1
+            elif cmd=='performance_stop':self.performance_voices={}
+            elif isinstance(cmd,tuple) and cmd[0]=='performance':
+                slot,sample,gain=cmd[1:]
+                self.performance_voices.pop(slot,None)
+                if len(self.performance_voices)>=16:self.performance_voices.pop(next(iter(self.performance_voices)))
+                self.performance_voices[slot]=(sample,0,gain)
             elif isinstance(cmd,tuple) and cmd[0]=='audition' and cmd[1] in samples:
                 ident=cmd[1];self.voices[ident]=(samples[ident],0)
         out=np.zeros(frames,np.float32)
@@ -90,7 +100,18 @@ class BeatEngine:
                 self._mix_segment(out,pos,end,gains)
                 pos=end
             self.frame+=frames
-        out=soft_limit(out*master)
+        out*=master
+        if self.performance_voices:
+            perf=np.zeros(frames,np.float32)
+            for slot,(sample,offset,gain) in list(self.performance_voices.items()):
+                n=min(frames,len(sample)-offset)
+                if n>0:perf[:n]+=sample[offset:offset+n]*gain
+                offset+=n
+                if offset>=len(sample):self.performance_voices.pop(slot,None)
+                else:self.performance_voices[slot]=(sample,offset,gain)
+            out+=perf*self.performance_master
+        self.performance_active=frozenset(self.performance_voices)
+        out=soft_limit(out)
         self.level=float(np.max(np.abs(out))) if frames else 0.
         return out
 

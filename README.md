@@ -6,7 +6,7 @@
 
 ## Download & install
 
-1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.10.zip** (not the source code ZIP).
+1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.11.zip** (not the source code ZIP).
 2. Extract the **whole ZIP** into a folder and double-click **Setup.exe** (or Install.cmd).
 3. Setup copies the app to your profile, creates shortcuts, installs FFmpeg via Windows Package Manager if missing, and downloads the official signed VB-CABLE driver if needed. Approve the vendor administrator prompt and click Install Driver. Restart if requested. Setup never changes your default devices or reboots automatically.
 4. Open **Soundboard** from your Desktop or Start menu. The Windows app is independently produced and not code-signed; verify the release's SHA-256 before installing. The VB-Audio driver is separately signature-checked.
@@ -73,3 +73,13 @@ Switch to the separate **BEAT LAB** tab to create your own local beats with impo
 Use **SAVE BOARD** to name a complete board (sample assignments, steps, BPM and levels), choose a saved board in the local picker and LOAD it later. Working draft changes are stored locally, not uploaded. Saved named boards and imported samples remain separate from the Soundboard pad library in %LOCALAPPDATA%/Soundboard/beat_lab. Updating the application does not replace these directories.
 
 Beat Lab playback is local-only by default. Start Live Mic in Soundboard first if you intentionally want to share a beat. Then enable **SEND TO CABLE** in Beat Lab and confirm; it mixes the beat once into the same virtual microphone alongside your voice and pads. Turning the toggle off returns to local-only monitoring without restarting playback. If you are live with no listening output, choose your actual headset first. The cable toggle starts off on every launch and resets when you restart audio routing; boards never autoplay. The global output limiter still applies to the mixed audio. Use your own authorized audio only.
+
+### Performance Grid and nested Sample Lab
+
+Beat Lab now opens with a 64-square performance grid. Click an empty square to select it, then IMPORT TO PAD or ASSIGN a previously imported local sample. Click an assigned square to play its one-shot. Right-click for rename, clear or EDIT / BUILD. The four tactile dials are non-destructive: gain, sampler pitch (changes length), low-pass tone, and decay/shortening. Changes take effect the next time the square plays. Several squares can sound together (16-voice ceiling); retriggering the same square restarts its one-shot.
+
+EDIT / BUILD opens that square's nested Sample Lab: the eight-track sequencer, with existing sample library, step toggles, BPM, gains, and manual audition. Work on a layered pattern, then **SEAL / SAVE TO PAD** bounces one 16-step measure to a new local WAV and assigns it to the square. Reopening that square lets you edit the original tracks/steps rather than destructively editing its bounce. The previous bounce remains available to older saved grids; draft edits do not alter the playable bounce until sealed again. The Standalone button returns to your existing sequencer and named boards/draft. Switching display tabs does not stop playback; opening a different actively playing sequencer project asks before stopping it.
+
+SAVE PAD BOARD and LOAD save and restore the complete 64-square grid, including each nested project, rendered references, labels, knob settings and grid volume. These are separate from named Sample Lab sequencer boards. Imported sample files and all rendered bounces are local in %LOCALAPPDATA%/Soundboard/beat_lab; updates preserve this folder.
+
+**LOAD ORIGINAL KIT** is optional: after you approve, Soundboard locally synthesizes eight original nonmusical drum hits (kick, snare, clap, closed/open hats, tom, rim, shaker) and assigns only empty squares. Existing pads are not overwritten, no samples are bundled, and nothing is played or uploaded. Performance pads and the Sample Lab share the same frame-clocked audio mix: local only by default, with SEND TO CABLE as an explicit confirmed opt-in. See [the hardware workflow design note](BEAT_LAB_DESIGN.md) for references and future opportunities.

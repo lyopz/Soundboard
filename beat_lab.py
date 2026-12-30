@@ -1,5 +1,6 @@
 """Dark hardware-inspired Beat Lab board. State is local and playback is opt-in."""
 import tkinter as tk
+import copy
 from tkinter import ttk,filedialog,simpledialog,messagebox
 from pathlib import Path
 import beat_engine
@@ -16,7 +17,7 @@ class BeatLab:
         self.engine=board.mix.beat;self.importer=importer;self.loader=loader
         self.library=beat_engine.BeatLibrary(root_path)
         self.tracks=[];self.cache={};self.samples={};self.bpm=120;self.master=.35;self.active_board=None
-        self.resize_job=None;self.draft_job=None;self.closed=False;self.dirty=False;self.size=31;self.track_width=160
+        self.resize_job=None;self.draft_job=None;self.closed=False;self.dirty=False;self.draft_enabled=True;self.draft_callback=None;self.size=31;self.track_width=160
         self.padwidgets={};self.headwidgets={};self.last_step=-2;self.last_play=None;self.data_error=None
         try:
             self.refresh_samples()
@@ -73,7 +74,7 @@ class BeatLab:
         if self.closed:return
         w,h=event.width,event.height
         tw=max(145,min(228,w//5))
-        sz=max(17,min(52,(w-tw-16*4-20)//16,(h-25-8*7)//8))
+        sz=max(12,min(52,(w-tw-16*4-20)//16,(h-25-8*7)//8))
         if (sz,tw)==(self.size,self.track_width):return
         self.size=sz;self.track_width=tw
         if self.resize_job:self.root.after_cancel(self.resize_job)
@@ -159,7 +160,22 @@ class BeatLab:
             except Exception as exc:self.update_hint('Sample unavailable: '+str(exc))
         self.engine.configure(self.bpm,self.master,tracks)
         if mark:self.schedule_draft()
+    def snapshot(self):
+        return dict(schema=1,bpm=self.bpm,master=self.master,tracks=copy.deepcopy(self.tracks))
+    def set_project(self,data,name=None,draft_enabled=True,draft_callback=None):
+        # Called only by explicit context selection; no audio-route changes.
+        if self.draft_job:
+            try:self.root.after_cancel(self.draft_job)
+            except tk.TclError:pass
+        self.draft_job=None;self.dirty=False;self.draft_enabled=draft_enabled;self.draft_callback=draft_callback
+        self.refresh_samples();self.cache={}
+        self.tracks=copy.deepcopy(data['tracks']);self.bpm=data['bpm'];self.master=data['master'];self.active_board=name
+        self.bpmvar.set(str(self.bpm));self.masterctl.set(round(self.master*100));self.boardvar.set(name or '')
+        self.draw();self.sync(mark=False)
     def schedule_draft(self):
+        if not self.draft_enabled:
+            if self.draft_callback:self.draft_callback(self.snapshot())
+            return
         self.dirty=True
         if self.draft_job:
             try:self.root.after_cancel(self.draft_job)
@@ -171,6 +187,9 @@ class BeatLab:
             except tk.TclError:pass
         self.draft_job=None
         if not self.dirty:return
+        if not self.draft_enabled:
+            if self.draft_callback:self.draft_callback(self.snapshot())
+            self.dirty=False;return
         try:self.library.save_draft(self.bpm,self.master,self.tracks,self.active_board);self.dirty=False
         except Exception as exc:self.update_hint('Draft not saved: '+str(exc))
     def change_bpm(self):

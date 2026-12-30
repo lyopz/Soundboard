@@ -1,5 +1,5 @@
 import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time, re, textwrap
-import shared, updater, hotkeys, beat_engine, beat_lab
+import shared, updater, hotkeys, beat_engine, beat_lab, performance_lab
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, simpledialog, messagebox
@@ -482,7 +482,7 @@ class Board:
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=18,pady=(10,6))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
         tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',24,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.10',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.11',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         self.lockbtn=self.button(self.top,'PAD LOCK OFF',self.toggle_pad_lock,'#333344')
         self.lockbtn.pack(side='right',padx=6)
@@ -560,7 +560,7 @@ class Board:
         root.bind('<KeyPress>',self.key)
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.draw()
-        self.lab=beat_lab.BeatLab(self.beatpage,self,ROOT,import_clip,load_clip)
+        self.lab=performance_lab.PerformanceLab(self.beatpage,self,ROOT,import_clip,load_clip)
         self.tabs.bind('<<NotebookTabChanged>>',self.tab_changed)
         self.tick()
     def text(self,parent,text,fg=TEXT):
@@ -642,7 +642,7 @@ class Board:
         def stream(st):
             return 'active' if st is not None and getattr(st,'active',False) else 'not active'
         info=[
-            'Soundboard 1.0.10 — audio check (no audio is recorded or uploaded)',
+            'Soundboard 1.0.11 — audio check (no audio is recorded or uploaded)',
             f'Route: {self.route} | Mic: {self.active_mic or "none"}',
             f'Active output: {self.active_output or "none"}',
             f'Listening output: {self.active_listen or "none"}',
@@ -995,7 +995,7 @@ class Board:
         if self.closed:return
         self.poll_pad_lock()
         self.lab.tick()
-        self.beatstatus.config(text=('BEAT CABLE' if self.mix.beat.send_to_cable else 'BEAT LOCAL') if self.mix.beat.active else '')
+        self.beatstatus.config(text=('BEAT CABLE' if self.mix.beat.send_to_cable else 'BEAT LOCAL') if self.mix.beat.active or self.mix.beat.performance_active else '')
         # A modal or focused editor must never retain globally registered keys.
         if self.lock_keys and self.root.grab_current() is not None:self.unlock_for_edit()
         self.paint_states()
@@ -1043,7 +1043,7 @@ if __name__=='__main__':
     if '--self-test' in sys.argv:
         root.withdraw();root.update()
         assert all(load_clip(CLIPS/(row['id']+'.wav')).size for row in board.rows)
-        assert board.outs and len(board.tabs.tabs())==2 and len(board.lab.padwidgets)==128
+        assert board.outs and len(board.tabs.tabs())==2 and len(board.lab.editor.padwidgets)==128 and len(board.lab.widgets)==64
         assert not board.mix.beat.active and not board.mix.beat.send_to_cable and not board.pad_lock.active
         board.close();sys.exit(0)
     root.mainloop()

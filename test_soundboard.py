@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as temp:
     root=tk.Tk();root.withdraw();b=deck.Board(root);root.update();assert len(b.padwidgets)==0
     with patch.object(deck.messagebox,'showinfo'),patch.object(deck.messagebox,'askyesno',return_value=False):
         b.finish_update(None,None)
-        b.finish_update(dict(version='v1.0.11',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.11',asset=None),None)
+        b.finish_update(dict(version='v1.0.12',page='https://github.com/lyopz/Soundboard/releases/tag/v1.0.12',asset=None),None)
     assert deck.load_catalog()==[];b.close()
     def point(name):
         deck.ROOT=Path(temp)/name;deck.ROOT.mkdir()
@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory() as temp:
     point('older-empty');deck.save_catalog([]);assert deck.load_catalog()==[] and not list(deck.CLIPS.iterdir())
     point('orphan');(deck.CLIPS/'custom.wav').write_bytes(sample);assert deck.load_catalog()==[]
     # Official release format, digest required, only verified app file extracted.
-    v='v1.0.11';name='Soundboard-Windows-x64-'+v+'.zip'
+    v='v1.0.12';name='Soundboard-Windows-x64-'+v+'.zip'
     asset_url='https://github.com/lyopz/Soundboard/releases/download/'+v+'/'+name
     release=dict(tag_name=v,html_url='https://github.com/lyopz/Soundboard/releases/tag/'+v,assets=[dict(name=name,size=123,browser_download_url=asset_url,digest='sha256:'+'a'*64)])
     info=updater.release_info(release);assert info['asset']['size']==123
@@ -226,7 +226,7 @@ with tempfile.TemporaryDirectory() as temp:
         stage=personal/'updates'/name;stage.mkdir()
         (stage/'Updater.exe').write_bytes(b'MZlocalhelper')
         new=b'MZnew';(stage/'Soundboard.new.exe').write_bytes(new)
-        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.11',exe_sha256=hashlib.sha256(new).hexdigest())))
+        (stage/'update.json').write_text(json.dumps(dict(target=str(target),pid=99999,version='v1.0.12',exe_sha256=hashlib.sha256(new).hexdigest())))
         return stage
     with patch.dict(os.environ,{'LOCALAPPDATA':str(local)}):
         stage=make_stage('stage-mock-fail')

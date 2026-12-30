@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as temp:
     except ValueError:pass
     # Offscreen actual Tk construction. Check two tabs and full matrix at both sizes.
     root=tk.Tk();root.withdraw();board=deck.Board(root);root.update()
-    lab=board.lab;assert len(board.tabs.tabs())==2 and not board.rows
+    lab=board.lab.editor;assert len(board.tabs.tabs())==2 and not board.rows
     assert len(lab.padwidgets)==128 and lab.active_board=='Board One' and lab.tracks==tracks
     assert not lab.engine.active and not lab.engine.send_to_cable
     for width,height in [(742,250),(742,330),(1150,530)]:
