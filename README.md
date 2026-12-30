@@ -6,7 +6,7 @@
 
 ## Download & install
 
-1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.4.zip** (not the source code ZIP).
+1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.5.zip** (not the source code ZIP).
 2. Extract the **whole ZIP** into a folder and double-click **Setup.exe** (or Install.cmd).
 3. Setup copies the app to your profile, creates shortcuts, installs FFmpeg via Windows Package Manager if missing, and downloads the official signed VB-CABLE driver if needed. Approve the vendor administrator prompt and click Install Driver. Restart if requested. Setup never changes your default devices or reboots automatically.
 4. Open **Soundboard** from your Desktop or Start menu. The Windows app is independently produced and not code-signed; verify the release's SHA-256 before installing. The VB-Audio driver is separately signature-checked.
@@ -49,17 +49,17 @@ If the target app follows the Windows default microphone rather than offering a 
 - Adjust independent mic, pad, and master volume. Keep pad volume reasonable.
 - Voice FX: Clean, Radio, Robot, Echo, Cavern, Crunch, Masked Hero, Demon, Alien, High Pitch, Deep Voice, and Podium (generic warm resonant baritone, EQ and compression). Podium is not an imitation or clone of any public figure.
 - Keyboard shortcuts work while the app is focused; Escape stops clips.
-- **UPDATE** checks for newer application releases only. If a newer app is available, open its official GitHub release and download/run the setup package. No automatic executable download or launch occurs. Your personal pads and volume settings remain untouched.
+- **UPDATE** checks the official GitHub release. If a newer version has a published SHA-256 and validated ZIP asset, confirm the download, then explicitly choose Apply Update / Restart. No uninstall, reinstall, administrator access or driver changes needed. The app verifies the size and digest, replaces only the executable after it closes, tests startup and rolls back if startup fails. Portable copies or releases without an official digest use the verified release page instead. Your personal pads and settings are untouched.
 
-A fresh install includes exactly one original synthesized non-musical starter, Tiny squeak. You can remove it permanently, including across updates, or add your own clips. Existing installations retain all their own sounds and settings; upgrading does not add or remove sounds. Other clips are personal and are not uploaded. Import audio that you are authorized to use. Everyone has their own independent local library.
+A fresh install has zero preinstalled sounds. Add your own clips. Upgrading retires only the old bundled starter-pad entries, keeps a backup of the original catalog, and never deletes WAV files, personal imported pads, or personal settings. Other clips are personal and are not uploaded. Import audio that you are authorized to use. Everyone has their own independent local library.
 
 ## Troubleshooting
 
-**Others hear nothing:** start Live Mic, select CABLE Output as the target app microphone, and check the output meter. **You hear nothing:** select your headphones in LISTEN OUT, enable HEAR PADS, and turn up PADS. **Microphone quiet:** raise MIC BOOST gradually. **Cable missing:** run Setup again; restart if requested. **FFmpeg not found:** restart Soundboard after setup or import PCM16 WAV. **Audio cuts out:** use headphones; adjust the target app’s noise suppression or voice isolation only if necessary.
+**Click then silence:** check that PADS and MASTER are raised and the PAD meter moves. LOCAL TEST plays a private 1.2-second test tone and switches away from the virtual mic; START LIVE MIC restores live routing. If preview is silent, select the actual headset in LISTEN OUT. AUDIO CHECK shows source duration/peak, rendered frames, pad and monitor peaks, selected devices and stream errors; copy it for troubleshooting. Previously imported silent stereo clips may need re-importing from the original. **Others hear your voice but not the pads:** start Live Mic, mute only the Soundboard MIC, play a pad, and watch the PAD meter. In Windows Settings → System → Sound → Input, select CABLE Output and use its input level/test meter; you should see the signal from the pad. Do not use the Windows speaker output set to CABLE Input. If Windows shows signal but Discord does not, choose CABLE Output in Discord Voice & Video, select Studio input profile if offered, disable noise suppression/voice isolation when appropriate, then test voice-activity/sensitivity or push-to-talk normally. Filters and voice gating can suppress short sound effects. Restore mic settings afterward. **You hear nothing:** select your headphones in LISTEN OUT, enable HEAR PADS, and turn up PADS. **Microphone quiet:** raise MIC BOOST gradually. **Cable missing:** run Setup again; restart if requested. **FFmpeg not found:** restart Soundboard after setup or import PCM16 WAV. **Audio cuts out:** use headphones; adjust the target app’s noise suppression or voice isolation only if necessary.
 
 ## Privacy & storage
 
-Nothing records or uploads your audio. Personal clips, catalog, and levels live in %LOCALAPPDATA%\Soundboard. Reinstalling does not overwrite these files. UPDATE only checks application versions and offers the verified official release page; it does not download sound files or run remote code. No GitHub credentials are needed. The single bundled starter was created for this app.
+Nothing records or uploads your audio. Personal clips, catalog, and levels live in %LOCALAPPDATA%\Soundboard. Reinstalling does not overwrite these files. UPDATE downloads only verified application release archives after you approve. It does not download sound files, and never runs the release installer. No GitHub credentials are needed. No sound files are bundled.
 
 ## Build from source
 

@@ -1,5 +1,5 @@
 import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time
-import shared
+import shared, updater
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, simpledialog, messagebox
@@ -33,89 +33,164 @@ PANEL = '#15151e'
 TEXT = '#f4f0f5'
 MUTED = '#9694a8'
 
+# Only the 26 historically generated, bundled starter IDs are retired.
+# Personal imports are always local_* and are preserved, even if audio matches.
+LEGACY_STARTER_IDS=frozenset('shared_'+h for h in (
+    "0625e95b86001216b3a517f4728d91b71b8ee37c65f27c39ac1ce242a830da06",
+    "07244eb93d6e1f8f2b320125d52625771deabe4ac739cb87501ebf8a498ea061",
+    "0e54005cd0d3f837172a6783434e23f2121be55092558373ae21fe49d57e33f2",
+    "133f448e7afc6107697de70f38cb01cafa6e7431d690ab19d2e7b0d1a7e8fd56",
+    "1b14d824e4ad1cdc754c07a9e31b62a343496fc99b5df2cf2ce1ffe6f94ead9c",
+    "2a28cf86b4ee4bf1ba0c4afedbf9b7c7784a6f1c28387a0ae06e8e8c1bbad6de",
+    "2cc3ffe4ca9b21a96efb135a58f9e9eb20a901190bdb8f4f4bb7b6632f92ec2d",
+    "3e0ad3dd33816316127147f3281bae415384d17f17f703bef2812557a34d2a03",
+    "4026143d3c728324020eb710ddd84c7bb058dac7cb80ae4ee12d04e9f4bc1c48",
+    "45a1d3846b7e55ec8b23a54f4a9d181e587b390f2d9dcd5439b82cfab33c4d25",
+    "4c5175fb2ac6fe3c33b9f541f111647a8575c848cf95054281a55ca9740b8698",
+    "5477c15543bd38acafdf509c289808f6f23f96026bb34f8ba9a5f4e839939d95",
+    "68d09fec66f58caac951eb69975e179a3f6c3c9a0386ed337a9ea09efe972aab",
+    "6a8e597388c71b3fac0f1e987e8599489230f63d0c1d483d1c8b24da6ac2d9cb",
+    "6c6bf573e2640ce1dfbd4936e839a39fa0a74877428c8cd2ed77c49fb566c6a9",
+    "77d6124df492e7942bc9cce8e17b495329834996093c3445d0c6198b618523bb",
+    "806fd84bbfbbe0f8998cbce765310e6cbec3eb12a1c1fb086d004eb8c146adaa",
+    "86aa7bba6c7995b5f5b4d646aa7bd0c770c6fe823250be271952b20181f0e677",
+    "8ef4bdf2c7e9996c0355fb8d2344a367bf2f7f1d680b599dc4e74f6fd08c3199",
+    "97e5a4fbad0219e65cb55dc40392bd5032d94688db109928c992f241613d2260",
+    "97fd30041e8a5b817938da68853ba6316b1a9720c12e4d44092f09279997715e",
+    "a91c2eeac5b4f3305e358b9474f3bf5bffe62ff4050d6b02579da75eaa45d2fb",
+    "b6ef90d1bdbb22e4f1c0f8505f4085ecd8cb4a0812ced8f8db3ec906536e7aa2",
+    "c3d39ef990a29549b3d9622297928c61742ddd58a7249db1f609c8afcba6e65e",
+    "ce0d7f09209b2c7f5f4582cedc30f0437faedb5e540bd30d26f4d2bb0a0d8e3e",
+    "ce1cf7f62fbce9c0710cee0d8ea21e435a46f3a3d030d7ff423ec9ae611e938c",
+))
 def load_catalog():
-    # An empty catalog is a real user choice, not a signal to reseed sounds.
-    if CATALOG.exists():
-        rows=json.loads(CATALOG.read_text(encoding='utf-8-sig'))
-        return [x for x in rows if (CLIPS/(x['id']+'.wav')).exists()]
-    rows=[]
-    # Existing clips or levels without a catalog are also prior user data.
-    # Never silently rebuild or replace such a library.
-    if not any(CLIPS.iterdir()) and not (ROOT/'levels.json').exists():
-        starter=BUNDLE/'shared'
-        entries=list((starter/'entries').glob('*.json'))
-        if len(entries)!=1:raise ValueError('Release must contain exactly one starter sound')
-        path=entries[0]
-        data=(starter/'clips'/(path.stem+'.wav')).read_bytes()
-        e=shared.validate_entry(json.loads(path.read_text(encoding='utf-8')),path.stem,data)
-        shared.install_clips(rows,CLIPS,[(e,data)])
-    save_catalog(rows)
-    return rows
+    if not CATALOG.exists():
+        save_catalog([])
+        return []
+    original=json.loads(CATALOG.read_text(encoding='utf-8-sig'))
+    retired=[x for x in original if x.get('id') in LEGACY_STARTER_IDS]
+    if retired:
+        # Back up the exact original catalog once before retiring its generated entries.
+        # Do not delete WAV files; retired entries remain tombstoned on disk.
+        backup=ROOT/'catalog.before-starter-retirement.json'
+        if not backup.exists():shutil.copy2(CATALOG,backup)
+        rows=[x for x in original if x.get('id') not in LEGACY_STARTER_IDS]
+        save_catalog(rows)
+    else:rows=original
+    return [x for x in rows if (CLIPS/(x['id']+'.wav')).exists()]
 
 def save_catalog(rows):
     tmp = CATALOG.with_suffix('.new')
     tmp.write_text(json.dumps(rows,indent=2,ensure_ascii=False),encoding='utf-8')
     tmp.replace(CATALOG)
 
-def load_clip(path):
+def audio_stats(x):
+    if not len(x):return 0.,0.
+    return float(np.max(np.abs(x))),float(np.sqrt(np.mean(np.square(x,dtype=np.float64))))
+
+def db(value):
+    return 20*math.log10(max(1e-9,float(value)))
+
+def load_clip(path,start=0.,end=None):
     with wave.open(str(path),'rb') as f:
-        if f.getsampwidth()!=2: raise ValueError('PCM 16-bit required')
-        sr = f.getframerate()
-        x = np.frombuffer(f.readframes(f.getnframes()),dtype='<i2').astype(np.float32).reshape(-1,f.getnchannels()).mean(1)/32768.
-    if sr != RATE:
+        if f.getsampwidth()!=2:raise ValueError('PCM 16-bit required')
+        sr=f.getframerate();ch=f.getnchannels();total=f.getnframes()
+        if not 8000<=sr<=192000 or not 1<=ch<=16:raise ValueError('Unsupported WAV sample rate/channel count')
+        lo=min(total,round(start*sr));hi=min(total,round(end*sr)) if end is not None else min(total,lo+180*sr)
+        f.setpos(lo)
+        x=np.frombuffer(f.readframes(max(0,hi-lo)),dtype='<i2').astype(np.float32).reshape(-1,ch)/32768.
+    if len(x)==0:return np.zeros(0,np.float32)
+    if ch>1:
+        average=x.mean(axis=1)
+        rms=np.sqrt(np.mean(np.square(x,dtype=np.float64),axis=0))
+        strongest=int(np.argmax(rms));mixed_rms=float(np.sqrt(np.mean(np.square(average,dtype=np.float64))))
+        # Stereo in opposite phase can completely cancel in a mono virtual microphone.
+        # Fall back to the strongest channel when averaging loses more than 6 dB.
+        x=x[:,strongest].copy() if mixed_rms < .5*float(rms[strongest]) else average
+    else:x=x[:,0].copy()
+    if sr!=RATE:
         x=np.interp(np.arange(round(len(x)*RATE/sr))*sr/RATE,np.arange(len(x)),x).astype(np.float32)
     return x
 
+def find_ffmpeg():
+    ff=shutil.which('ffmpeg')
+    if ff:return ff
+    win=Path(os.environ.get('LOCALAPPDATA',''))/'Microsoft'/'WinGet'
+    link=win/'Links'/'ffmpeg.exe'
+    if link.is_file():return str(link)
+    return next((str(p) for p in (win/'Packages').glob('Gyan.FFmpeg_*/ffmpeg*/bin/ffmpeg.exe') if p.is_file()),None)
+
 def import_clip(path,start=0.,end=180.):
     start=float(start);end=float(end)
-    if not 0<=start<end or end-start>180:raise ValueError("Trim range must be positive and no longer than 180 seconds")
-    ident='local_'+uuid.uuid4().hex
-    out=CLIPS/(ident+'.wav')
-    ff=shutil.which('ffmpeg')
-    if not ff:
-        candidate=Path(os.environ.get('LOCALAPPDATA',''))/'Microsoft'/'WinGet'/'Links'/'ffmpeg.exe'
-        if candidate.exists():ff=str(candidate)
-    if not ff and Path(path).suffix.lower()=='.wav':
-        x=load_clip(Path(path))[round(start*RATE):round(end*RATE)]
-        if not len(x):raise ValueError('Empty audio')
-        pcm=(x*min(1,.28/max(1e-9,float(np.max(np.abs(x)))))*32767).astype('<i2')
+    if not 0<=start<end or end-start>180:raise ValueError('Trim range must be positive and no longer than 180 seconds')
+    ident='local_'+uuid.uuid4().hex;out=CLIPS/(ident+'.wav')
+    ff=find_ffmpeg()
+    try:
+        samples=None
+        if Path(path).suffix.lower()=='.wav':
+            try:samples=load_clip(Path(path),start,end)
+            except (wave.Error,ValueError):pass
+        if samples is None:
+            if not ff:raise ValueError('FFmpeg not found. Run Setup or import PCM16 WAV.')
+            # Decode stereo rather than pre-mixing to mono, then fold safely.
+            cmd=[ff,'-nostdin','-hide_banner','-loglevel','error','-ss',str(start),'-i',str(path),'-t',str(end-start),'-vn','-ac','2','-ar',str(RATE),'-c:a','pcm_s16le',str(out)]
+            proc=subprocess.run(cmd,check=True,timeout=90,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),capture_output=True)
+            samples=load_clip(out)
+        if not len(samples):raise ValueError('Trim contains no audio; choose a range within the source duration.')
+        peak,rms=audio_stats(samples)
+        if peak<.00015 or rms<.00002:raise ValueError('The selected audio is silent; use a different source or trim.')
+        # Moderate normalization of quiet pads, never exceed a safe peak or boost >8x.
+        gain=min(8.,.10/max(rms,1e-9),.42/max(peak,1e-9))
+        pcm=np.asarray(np.clip(samples*gain,-.42,.42)*32767,dtype='<i2')
         with wave.open(str(out),'wb') as f:
             f.setnchannels(1);f.setsampwidth(2);f.setframerate(RATE);f.writeframes(pcm.tobytes())
-        return dict(id=ident,label=Path(path).stem.replace('_',' ')[:80],category='custom',seconds=round(len(x)/RATE,2))
-    if not ff: raise ValueError('FFmpeg not found. Run Setup.cmd or import PCM16 WAV.')
-    cmd=[ff,'-nostdin','-hide_banner','-loglevel','error','-ss',str(start),'-i',str(path),'-t',str(end-start),'-vn','-ac','1','-ar',str(RATE),'-c:a','pcm_s16le',str(out)]
-    try:
-        subprocess.run(cmd,check=True,timeout=60,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),capture_output=True)
-        samples=load_clip(out)
-        if not len(samples): raise ValueError('Empty audio')
-        peak=float(np.max(np.abs(samples)))
-        # Keep reaction clips below a comfortable peak, without making quiet clips loud.
-        if peak>.28:
-            pcm=np.asarray(samples*(.28/peak)*32767,dtype='<i2')
-            with wave.open(str(out),'wb') as f:
-                f.setnchannels(1); f.setsampwidth(2);f.setframerate(RATE);f.writeframes(pcm.tobytes())
-        return dict(id=ident,label=Path(path).stem.replace('_',' '),category='custom',seconds=round(len(samples)/RATE,2))
+        return dict(id=ident,label=Path(path).stem.replace('_',' ')[:80],category='custom',seconds=round(len(samples)/RATE,2))
     except Exception:
         out.unlink(missing_ok=True);raise
+
+class SampleFIFO:
+    # Different WASAPI devices can ask for different frame counts.
+    # Preserve unused frames across callbacks rather than discarding them.
+    def __init__(self,maxsize=12):
+        self.q=queue.Queue(maxsize=maxsize);self.tail=np.zeros(0,np.float32)
+        self.dropped=0;self.short=0
+    def put_nowait(self,x):self.q.put_nowait(x)
+    def get_nowait(self):return self.q.get_nowait()
+    def feed(self,x):
+        try:self.q.put_nowait(x)
+        except queue.Full:
+            try:self.q.get_nowait();self.dropped+=1
+            except queue.Empty:pass
+            try:self.q.put_nowait(x)
+            except queue.Full:self.dropped+=1
+    def read(self,n):
+        out=np.zeros(n,np.float32);pos=0
+        while pos<n:
+            if not len(self.tail):
+                try:self.tail=self.q.get_nowait()
+                except queue.Empty:break
+            k=min(n-pos,len(self.tail));out[pos:pos+k]=self.tail[:k]
+            self.tail=self.tail[k:];pos+=k
+        if pos<n:self.short+=n-pos
+        return out,pos
+    def clear(self):
+        self.tail=np.zeros(0,np.float32)
+        while True:
+            try:self.q.get_nowait()
+            except queue.Empty:break
 
 class Mixer:
     def __init__(self):
         self.commands=queue.SimpleQueue()
-        self.micq=queue.Queue(maxsize=6)
+        self.micq=SampleFIFO(12)
         self.clip=None;self.pos=0;self.active_id=None
         self.mic_gain=1.25; self.pad_gain=.35; self.master=.95; self.muted=False
         self.effect='Clean'; self.phase=0; self.delay=np.zeros(14400,np.float32);self.delay_pos=0
         self.pitchbuf=np.zeros(8192,np.float32);self.pitchpos=0;self.pitchphase=0.;self.podium_state=np.zeros((3,2),np.float64);self.podium_gain=1.;self.level=0.;self.input=None;self.output=None;self.monitor=None;self.live=False;self.error=''
-        self.monitor_enabled=True;self.monitorq=queue.Queue(maxsize=5);self.monitor_error=''
-    def receive(self,indata,frames,time,status):
-        if self.muted:return
-        x=indata[:,0].copy()
-        try:self.micq.put_nowait(x)
-        except queue.Full:
-            try:self.micq.get_nowait()
-            except queue.Empty:pass
-            try:self.micq.put_nowait(x)
-            except queue.Full:pass
+        self.monitor_enabled=True;self.monitorq=SampleFIFO(12);self.monitor_error='';self.pad_level=0.;self.monitor_level=0.;self.last_pad_peak=0.;self.last_monitor_peak=0.;self.pad_frames=0;self.pad_total=0;self.source_peak=0.;self.source_rms=0.;self.last_pad_id=None;self.output_callbacks=0;self.monitor_callbacks=0;self.output_underflows=0;self.monitor_underflows=0;self.mic_overflows=0;self.last_output_at=0.
+    def receive(self,indata,frames,time_info,status):
+        if getattr(status,'input_overflow',False):self.mic_overflows+=1
+        if not self.muted:self.micq.feed(indata[:,0].copy())
     def pitch(self,x,ratio):
         # Two cross-faded interpolated delay heads prevent hard resets.
         n=len(x);w=np.arange(n);base=self.pitchpos+w;size=len(self.pitchbuf)
@@ -188,51 +263,48 @@ class Mixer:
         if self.effect=='Crunch':
             return np.tanh(x*5)*.45
         return x
-    def monitor_transmit(self,outdata,frames,time,status):
-        outdata.fill(0)
-        try:a=self.monitorq.get_nowait()
-        except queue.Empty:return
-        if self.monitor_enabled:
-            n=min(frames,len(a));outdata[:n]=a[:n,None]
+    def monitor_transmit(self,outdata,frames,time_info,status):
+        self.monitor_callbacks+=1
+        if getattr(status,'output_underflow',False):self.monitor_underflows+=1
+        a,_=self.monitorq.read(frames)
+        if not self.monitor_enabled:a.fill(0)
+        outdata[:]=a[:,None]
+        self.monitor_level=float(np.max(np.abs(a))) if len(a) else 0.
+        self.last_monitor_peak=max(self.last_monitor_peak,self.monitor_level)
     def render(self,frames):
         while True:
             try:c=self.commands.get_nowait()
             except queue.Empty:break
-            if c[0]=='play':self.active_id,self.clip,self.pos=c[1],c[2],0
+            if c[0]=='play':
+                self.active_id,self.clip,self.pos=c[1],c[2],0
+                self.last_pad_id=c[1];self.pad_frames=0;self.pad_total=len(self.clip)
+                self.source_peak,self.source_rms=c[3],c[4]
+                self.last_pad_peak=0.;self.last_monitor_peak=0.
             if c[0]=='stop':self.clip=None;self.active_id=None;self.pos=0
         y=np.zeros(frames,dtype=np.float32)
         if self.live and not self.muted:
-            try:x=self.micq.get_nowait()
-            except queue.Empty:x=None
-            if x is not None:
-                n=min(frames,len(x));y[:n]=self.fx(x[:n])*self.mic_gain
-        elif self.muted:
-            while True:
-                try:self.micq.get_nowait()
-                except queue.Empty:break
+            x,n=self.micq.read(frames)
+            if n:y[:n]=self.fx(x[:n])*self.mic_gain
+        elif self.muted:self.micq.clear()
         pad=np.zeros(frames,dtype=np.float32)
         if self.clip is not None:
             n=min(frames,len(self.clip)-self.pos)
             pad[:n]=self.clip[self.pos:self.pos+n]*self.pad_gain
-            y+=pad
-            self.pos+=n
+            y+=pad;self.pos+=n;self.pad_frames+=n
             if self.pos>=len(self.clip):self.clip=None;self.active_id=None
+        a=np.clip(pad*self.master,-.82,.82)
+        self.pad_level=float(np.max(np.abs(a))) if len(a) else 0.
+        self.last_pad_peak=max(self.last_pad_peak,self.pad_level)
         if self.monitor is not None:
-            # The monitor intentionally receives only the pad bus, never the mic.
-            a=np.clip(pad*self.master,-.82,.82)
             if not self.monitor_enabled:a.fill(0)
-            try:self.monitorq.put_nowait(a)
-            except queue.Full:
-                try:self.monitorq.get_nowait()
-                except queue.Empty:pass
-                try:self.monitorq.put_nowait(a)
-                except queue.Full:pass
+            self.monitorq.feed(a)
         y=y*self.master
-        # Smooth limiting of loud peaks, leaving normal conversational speech linear.
-        a=np.abs(y); y=np.where(a>.65,np.sign(y)*(.65+.17*np.tanh((a-.65)/.17)),y).astype(np.float32)
+        a=np.abs(y);y=np.where(a>.65,np.sign(y)*(.65+.17*np.tanh((a-.65)/.17)),y).astype(np.float32)
         self.level=float(np.max(np.abs(y))) if len(y) else 0.
         return y
-    def transmit(self,outdata,frames,time,status):
+    def transmit(self,outdata,frames,time_info,status):
+        self.output_callbacks+=1;self.last_output_at=time.monotonic()
+        if getattr(status,'output_underflow',False):self.output_underflows+=1
         try:outdata[:]=self.render(frames)[:,None]
         except Exception as e:
             outdata.fill(0); self.error=str(e)
@@ -242,15 +314,15 @@ class Mixer:
         self.error='';self.monitor_error=''
         try:
             if mic is not None:
-                self.input=sd.InputStream(device=mic,channels=1,samplerate=RATE,blocksize=BLOCK,dtype='float32',callback=self.receive)
+                self.input=sd.InputStream(device=mic,channels=1,samplerate=RATE,blocksize=BLOCK,latency='high',dtype='float32',callback=self.receive)
                 self.input.start()
             channels=min(2,int(sd.query_devices(output)['max_output_channels']))
-            self.output=sd.OutputStream(device=output,channels=channels,samplerate=RATE,blocksize=BLOCK,dtype='float32',callback=self.transmit)
+            self.output=sd.OutputStream(device=output,channels=channels,samplerate=RATE,blocksize=BLOCK,latency='high',dtype='float32',callback=self.transmit)
             self.output.start()
             if mic is not None and monitor is not None and monitor!=output:
                 try:
                     ch=min(2,int(sd.query_devices(monitor)['max_output_channels']))
-                    self.monitor=sd.OutputStream(device=monitor,channels=ch,samplerate=RATE,blocksize=BLOCK,dtype='float32',callback=self.monitor_transmit)
+                    self.monitor=sd.OutputStream(device=monitor,channels=ch,samplerate=RATE,blocksize=BLOCK,latency='high',dtype='float32',callback=self.monitor_transmit)
                     self.monitor.start()
                 except Exception as e:
                     self.monitor_error=str(e)
@@ -266,13 +338,17 @@ class Mixer:
                 try:stream.stop();stream.close()
                 except Exception:pass
         self.input=self.output=self.monitor=None;self.live=False
-        self.monitorq=queue.Queue(maxsize=5)
+        self.monitorq=SampleFIFO(12)
         self.clip=None;self.active_id=None
-        self.commands=queue.SimpleQueue();self.micq=queue.Queue(maxsize=6)
+        self.commands=queue.SimpleQueue();self.micq=SampleFIFO(12)
         self.delay.fill(0);self.delay_pos=0;self.pitchbuf.fill(0);self.pitchpos=0;self.pitchphase=0.;self.podium_state.fill(0);self.podium_gain=1.
-        self.level=0.
+        self.level=0.;self.pad_level=0.;self.monitor_level=0.
+        self.output_callbacks=0;self.monitor_callbacks=0;self.output_underflows=0;self.monitor_underflows=0;self.mic_overflows=0;self.last_output_at=0.
     def play(self,ident,x):
-        self.commands.put(('play',ident,x))
+        peak,rms=audio_stats(x)
+        if not len(x):raise ValueError('This pad contains no audio.')
+        self.commands.put(('play',ident,x,peak,rms))
+        return peak,rms
     def stop_pads(self):
         self.commands.put(('stop',))
 
@@ -292,6 +368,31 @@ def devices():
             if d['max_output_channels']:outs.setdefault(f'{name} [{i}]',i)
     return ins,outs
 
+def preferred_device(options,direction):
+    # Prefer actual Windows WASAPI default, rather than first enumerated monitor/HDMI.
+    try:
+        host=next(h for h in sd.query_hostapis() if h['name']=='Windows WASAPI')
+        idx=host['default_'+direction+'_device']
+        for name,value in options.items():
+            if idx==value:return name
+    except Exception:pass
+    try:
+        idx=sd.default.device[0 if direction=='input' else 1]
+        for name,value in options.items():
+            if idx==value:return name
+    except Exception:pass
+    return next(iter(options),'')
+
+def meter_width(value,width=90):
+    # Log-scale visibility for quiet but nonzero audio.
+    return width*max(0.,min(1.,(db(value)+60.)/60.))
+
+def local_test_signal():
+    n=np.arange(RATE*1.2,dtype=np.float32);t=n/RATE
+    fade=np.clip(np.minimum(t,1.2-t)*25,0,1)
+    # Low-volume single diagnostic tone, not music and never sent to a live mic.
+    return (.16*np.sin(2*np.pi*440*t)*fade).astype(np.float32)
+
 class Board:
     def __init__(self,root):
         self.root=root; self.rows=load_catalog()
@@ -302,7 +403,7 @@ class Board:
             for k,limit in [('mic_gain',3),('pad_gain',1),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
-        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None
+        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None
         root.title('Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
@@ -314,7 +415,7 @@ class Board:
         self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
         tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERSONAL AUDIO  •  LIVE MIXER  /  01',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.5',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         bar=tk.Frame(root,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
         self.micvar=tk.StringVar();self.outvar=tk.StringVar()
@@ -328,6 +429,10 @@ class Board:
         self.button(bar,'START LIVE MIC',self.live,'#bd294a').grid(row=1,column=2,columnspan=2,sticky='ew',pady=(12,0),padx=(5,5))
         self.button(bar,'DISCONNECT',self.disconnect).grid(row=1,column=4,sticky='ew',pady=(12,0))
         self.refresh()
+        self.micbox.bind('<<ComboboxSelected>>',self.device_changed)
+        self.outbox.bind('<<ComboboxSelected>>',self.device_changed)
+        self.button(bar,'LOCAL TEST',self.local_test,'#34586b').grid(row=2,column=0,columnspan=2,sticky='ew',pady=(8,0),padx=(0,5))
+        self.button(bar,'AUDIO CHECK',self.diagnostics,'#34586b').grid(row=2,column=2,columnspan=3,sticky='ew',pady=(8,0))
         mixbar=tk.Frame(root,bg=PANEL,padx=12,pady=8);mixbar.pack(fill='x',padx=22,pady=(0,10))
         for label,prop in [('MIC BOOST %','mic_gain'),('PADS','pad_gain'),('MASTER','master')]:
             frame=tk.Frame(mixbar,bg=PANEL);frame.pack(side='left',fill='x',expand=True,padx=5)
@@ -341,9 +446,12 @@ class Board:
         cb.bind('<<ComboboxSelected>>',lambda _:setattr(self.mix,'effect',self.effect.get()))
         self.mutebtn=self.button(ef,'MUTE MIC',self.mute);self.mutebtn.pack(fill='x',pady=(5,0))
         meter=tk.Frame(mixbar,bg=PANEL);meter.pack(side='right',padx=5)
-        self.text(meter,'OUTPUT',MUTED).pack(anchor='w')
-        self.meter=tk.Canvas(meter,width=90,height=18,bg='#262632',highlightthickness=0);self.meter.pack()
-        self.meterfill=self.meter.create_rectangle(0,0,0,18,fill='#40cba8',outline='')
+        self.meters={}
+        for label,prop,color in [('OUTPUT','level','#40cba8'),('PAD','pad_level','#ffdf66'),('MONITOR','monitor_level','#59a6ff')]:
+            self.text(meter,label,MUTED).pack(anchor='w')
+            cv=tk.Canvas(meter,width=90,height=9,bg='#262632',highlightthickness=0);cv.pack()
+            fill=cv.create_rectangle(0,0,0,9,fill=color,outline='')
+            self.meters[prop]=(cv,fill)
         tools=tk.Frame(root,bg=BG);tools.pack(fill='x',padx=22,pady=(0,6))
         self.count=self.text(tools,'',MUTED);self.count.pack(side='left')
         self.button(tools,'+ ADD AUDIO',self.add,'#26475b').pack(side='right',padx=4)
@@ -354,7 +462,8 @@ class Board:
         tk.Checkbutton(tools,text='HEAR PADS',variable=self.hear,command=lambda:setattr(self.mix,'monitor_enabled',self.hear.get()),font=('Consolas',10),bg=BG,fg='#40cba8',activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
         self.pin=tk.BooleanVar(value=False)
         tk.Checkbutton(tools,text='PIN WINDOW',variable=self.pin,command=lambda:root.attributes('-topmost',self.pin.get()),font=('Consolas',10),bg=BG,fg=MUTED,activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
-        self.hint=self.text(root,'Click to play • right-click to rename/remove • keyboard shortcuts while deck is focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,8))
+        self.hint=self.text(root,'Click to play / right-click to rename or remove / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,4))
+        self.health=self.text(root,'Audio idle',MUTED);self.health.pack(anchor='w',padx=23,pady=(0,7))
         area=tk.Frame(root,bg=BG);area.pack(fill='both',expand=True,padx=22,pady=(0,16))
         self.canvas=tk.Canvas(area,bg=BG,highlightthickness=0)
         scroll=ttk.Scrollbar(area,command=self.canvas.yview);scroll.pack(side='right',fill='y')
@@ -376,11 +485,51 @@ class Board:
         self.micbox['values']=list(self.ins)
         public=[s for s in self.outs if 'vb-audio virtual cable' not in s.lower() and 'cable input' not in s.lower()]
         self.outbox['values']=public
-        if self.micvar.get() not in self.ins:self.micvar.set(next(iter(self.ins),''))
-        if self.outvar.get() not in public:self.outvar.set(next(iter(public),''))
+        if self.micvar.get() not in self.ins:self.micvar.set(preferred_device(self.ins,'input'))
+        if self.outvar.get() not in public:self.outvar.set(preferred_device({k:self.outs[k] for k in public},'output'))
         self.cable=next((i for n,i in self.outs.items() if 'cable input' in n.lower()),None)
+    def device_changed(self,_event=None):
+        if self.route=='live':self.activate(True)
+        elif self.route=='preview':self.activate(False)
     def preview(self):
         self.activate(False)
+    def local_test(self):
+        if self.route=='live' and not messagebox.askyesno('Local audio test','This switches to Preview and temporarily disconnects your virtual microphone. The test will only play through LISTEN OUT, never the call. Continue?'):return
+        if not self.activate(False):return
+        self.last_label='Local test tone'
+        self.mix.play('__diagnostic__',local_test_signal())
+        self.hint.config(text='LOCAL TEST / listen for the 1.2-second tone. Use START LIVE MIC to return.')
+    def diagnostics(self):
+        m=self.mix
+        def stream(st):
+            return 'active' if st is not None and getattr(st,'active',False) else 'not active'
+        info=[
+            'Soundboard 1.0.5 — audio check (no audio is recorded or uploaded)',
+            f'Route: {self.route} | Mic: {self.active_mic or "none"}',
+            f'Active output: {self.active_output or "none"}',
+            f'Listening output: {self.active_listen or "none"}',
+            f'Output stream: {stream(m.output)} | Monitor: {stream(m.monitor)} | Hear pads: {m.monitor_enabled}',
+            f'PADS {m.pad_gain*100:.0f}% | MASTER {m.master*100:.0f}% | MIC {m.mic_gain*100:.0f}% | Muted mic: {m.muted}',
+            f'Last pad: {self.last_label} | rendered {m.pad_frames/RATE:.3f}/{m.pad_total/RATE:.3f} sec',
+            f'Source peak {db(m.source_peak):.1f} dBFS | RMS {db(m.source_rms):.1f} dBFS',
+            f'Pad mix peak {db(m.last_pad_peak):.1f} dBFS | Monitor peak {db(m.last_monitor_peak):.1f} dBFS',
+            f'Output callbacks {m.output_callbacks} | hardware underflows {m.output_underflows}',
+            f'Monitor callbacks {m.monitor_callbacks} | hardware underflows {m.monitor_underflows}',
+            f'Monitor FIFO dropped blocks {m.monitorq.dropped} | short samples {m.monitorq.short}',
+            f'Mic FIFO dropped blocks {m.micq.dropped} | hardware overflows {m.mic_overflows}',
+            f'Last error: {m.error or m.monitor_error or "none"}',
+            '',
+            'Try PREVIEW or LOCAL TEST to isolate the physical listening device.',
+            'PAD meter should move during a sound even when mic is muted.',
+            'If PAD moves but sound is missing locally, check LISTEN OUT and MONITOR.',
+            'If PAD moves and preview works but call is silent, inspect the app input and noise filters.'
+        ]
+        window=tk.Toplevel(self.root);window.title('Audio check');window.geometry('760x440')
+        text=tk.Text(window,wrap='word',font=('Consolas',11));text.pack(fill='both',expand=True)
+        value='\n'.join(info);text.insert('1.0',value);text.configure(state='disabled')
+        def copy():
+            window.clipboard_clear();window.clipboard_append(value)
+        tk.Button(window,text='Copy diagnostic details',command=copy).pack(pady=6)
     def live(self):
         self.refresh()
         if self.cable is None:
@@ -393,11 +542,15 @@ class Board:
                 if mic is None:raise ValueError('Select your actual microphone')
                 monitor=self.outs.get(self.outvar.get())
                 self.mix.start(self.cable,mic,monitor=monitor)
+                self.active_mic=self.micvar.get()
+                self.active_output=next((n for n,i in self.outs.items() if i==self.cable),'CABLE Input')
+                self.active_listen=self.outvar.get() if self.mix.monitor is not None else ''
                 if self.mix.monitor_error:messagebox.showwarning('Monitor output', 'Virtual mic is live, but local listening failed: '+self.mix.monitor_error)
             else:
                 out=self.outs.get(self.outvar.get())
                 if out is None:raise ValueError('Select a headphone or speaker output')
                 self.mix.start(out)
+                self.active_mic='';self.active_output=self.outvar.get();self.active_listen=self.outvar.get()
             self.route='live' if live else 'preview'
             self.status.config(text='●  LIVE / CABLE' if live else '●  PREVIEW ONLY',fg='#40cba8' if live else '#59a6ff')
             self.hint.config(text='LIVE: microphone + pads to virtual mic • pads only to LISTEN OUT' if live else 'Preview only: microphone is not captured. Click a pad to listen.')
@@ -405,7 +558,7 @@ class Board:
         except Exception as e:
             self.route='off';self.status.config(text='●  AUDIO ERROR',fg='#ff4d6d');messagebox.showerror('Audio setup',str(e));return False
     def disconnect(self):
-        self.mix.stop();self.pending_pad=None;self.flash_until=0;self.paint_states();self.route='off';self.status.config(text='●  OFFLINE',fg=MUTED)
+        self.mix.stop();self.pending_pad=None;self.flash_until=0;self.paint_states();self.route='off';self.active_mic='';self.active_output='';self.active_listen='';self.status.config(text='●  OFFLINE',fg=MUTED)
         self.hint.config(text='Disconnected. Click a pad to preview, or start live mic.')
     def mute(self):
         self.mix.muted=not self.mix.muted
@@ -488,7 +641,11 @@ class Board:
                 while sum(x.nbytes for x in self.buffers.values())>96*1024*1024 and len(self.buffers)>1:
                     old=next(k for k in self.buffers if k!=ident);self.buffers.pop(old)
 
-            self.mix.play(ident,self.buffers[ident]);self.hint.config(text='NOW PLAYING  /  '+row['label'])
+            peak,rms=self.mix.play(ident,self.buffers[ident]);self.last_label=row['label']
+            hint=f'NOW PLAYING / {row["label"]} / {len(self.buffers[ident])/RATE:.2f}s'
+            if self.mix.pad_gain<.025 or self.mix.master<.025:hint+=' / Raise PADS or MASTER: volume is very low!'
+            elif rms<.001:hint+=' / Source is nearly silent: re-import the original or trim again.'
+            self.hint.config(text=hint)
         except Exception as e:
             self.pending_pad=None;self.flash_until=0;self.paint_states();messagebox.showerror('Pad',str(e))
     def stop_pads(self):
@@ -521,25 +678,55 @@ class Board:
         self.hint.config(text='Imported audio. Each new pad is limited to 180 seconds and peak-limited.')
         if errors:messagebox.showwarning('Import issues','\n'.join(errors))
     def update_shared(self):
-        # App updates only. There is no shared sound pack or remote sound import.
+        if self.staged_update is not None:
+            self.restart_update();return
         self.update_btn.config(state='disabled');self.hint.config(text='Checking for Soundboard updates...')
         def worker():
-            try:release=shared.check_release()
+            try:release=updater.check_release()
             except Exception as exc:
                 detail=str(exc)
                 self.root.after(0,lambda:self.finish_update(None,detail));return
             self.root.after(0,lambda:self.finish_update(release,None))
         threading.Thread(target=worker,daemon=True).start()
     def finish_update(self,release,error):
-        try:
-            self.hint.config(text='Update check complete. Your sound library is unchanged.')
-            if release:
-                version,link=release
-                if messagebox.askyesno('Soundboard update',f'Soundboard {version} is available. Open the official GitHub release to download the new setup? Your personal library is preserved.'):
-                    webbrowser.open(link)
-            elif error:messagebox.showwarning('Update check incomplete',error)
-            else:messagebox.showinfo('Soundboard updates','You are up to date. Your sound library is unchanged.')
-        finally:self.update_btn.config(state='normal')
+        self.update_btn.config(state='normal')
+        self.hint.config(text='Update check complete. Your sound library is unchanged.')
+        if error:messagebox.showwarning('Update check incomplete',error);return
+        if not release:messagebox.showinfo('Soundboard updates','You are up to date. Your sound library is unchanged.');return
+        if not release.get('asset') or not getattr(sys,'frozen',False):
+            if messagebox.askyesno('Manual update required',f'Soundboard {release["version"]} is available, but a verified in-app download is unavailable. Open the official release page?'):
+                webbrowser.open(release['page'])
+            return
+        try:updater.allowed_target(sys.executable)
+        except ValueError:
+            if messagebox.askyesno('Portable app update',f'Soundboard {release["version"]} is available. Open the official release page to update this portable copy?'):
+                webbrowser.open(release['page'])
+            return
+        if not messagebox.askyesno('Download update',f'Download and verify Soundboard {release["version"]} now? Your audio, settings and current call remain unchanged until you explicitly restart.'):return
+        self.update_btn.config(state='disabled');self.hint.config(text='Downloading and verifying update...')
+        def progress(done,total):
+            self.root.after(0,lambda:self.hint.config(text=f'Downloading update / {100*done/total:.0f}%'))
+        def worker():
+            try:stage=updater.stage_release(release,ROOT,sys.executable,progress)
+            except Exception as exc:
+                detail=str(exc);self.root.after(0,lambda:self.stage_finished(None,detail));return
+            self.root.after(0,lambda:self.stage_finished(stage,None))
+        threading.Thread(target=worker,daemon=True).start()
+    def stage_finished(self,stage,error):
+        self.update_btn.config(state='normal')
+        if error:
+            self.hint.config(text='Update failed. Your installed app is unchanged.')
+            messagebox.showerror('Update download failed',error);return
+        self.staged_update=stage
+        self.hint.config(text='Update verified / restart when ready. Your current call is unchanged.')
+        self.update_btn.config(text='APPLY UPDATE')
+        self.restart_update()
+    def restart_update(self):
+        if self.staged_update is None:return
+        if messagebox.askyesno('Restart Soundboard?', 'Install the verified update and restart now? Audio will disconnect briefly. No driver, admin or library changes.'):
+            try:updater.launch_helper(self.staged_update)
+            except Exception as exc:messagebox.showerror('Cannot restart',str(exc));return
+            self.close()
     def key(self,e):
         if isinstance(e.widget,(tk.Entry,ttk.Combobox,tk.Scale)):return
         if e.keysym=='Escape':self.stop_pads();return
@@ -549,7 +736,16 @@ class Board:
             if i<len(self.rows):self.hit(self.rows[i]);return 'break'
     def tick(self):
         self.paint_states()
-        self.meter.coords(self.meterfill,0,0,min(90,self.mix.level*110),18)
+        m=self.mix
+        for prop,(cv,fill) in self.meters.items():cv.coords(fill,0,0,meter_width(getattr(m,prop)),9)
+        if self.route=='live':
+            monitor='OFF' if not m.monitor_enabled else ('READY' if m.monitor is not None else 'UNAVAILABLE')
+            health=f'LIVE / MONITOR {monitor} / PADS {m.pad_gain*100:.0f}% / MASTER {m.master*100:.0f}%'
+        elif self.route=='preview':health='PREVIEW / local listening only'
+        else:health='Audio idle'
+        if self.route!='off' and m.last_output_at and time.monotonic()-m.last_output_at>1.5:health+=' / OUTPUT CALLBACK STALLED'
+        elif m.output_underflows:health+=f' / Output underruns: {m.output_underflows}'
+        self.health.config(text=health)
         if self.mix.error:
             err=self.mix.error;self.disconnect();self.mix.error='';self.hint.config(text='Audio stopped: '+err)
         self.root.after(25,self.tick)
@@ -561,6 +757,12 @@ class Board:
 
 if __name__=='__main__':
     import ctypes
+    if len(sys.argv)==3 and sys.argv[1]=='--apply-update':
+        try:updater.apply_update(sys.argv[2],ROOT)
+        except Exception as exc:
+            ctypes.windll.user32.MessageBoxW(None,'Update failed; previous version retained or restored. '+str(exc),'Soundboard update',0x10)
+            sys.exit(1)
+        sys.exit(0)
     k=ctypes.WinDLL('kernel32',use_last_error=True)
     k.CreateMutexW.restype=ctypes.c_void_p
     mutex_name='Local\\SOUNDBOARD_SELFTEST_SINGLE_INSTANCE' if '--self-test' in sys.argv else 'Local\\SOUNDBOARD_SINGLE_INSTANCE'
