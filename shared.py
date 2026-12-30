@@ -4,7 +4,7 @@ from pathlib import Path
 
 REPO = 'lyopz/Soundboard'
 BRANCH = 'main'
-VERSION=(1,0,9)
+VERSION=(1,0,10)
 RATE=48000
 MAX_BYTES=1_500_000
 MAX_CLIPS=500

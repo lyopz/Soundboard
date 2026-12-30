@@ -6,7 +6,7 @@
 
 ## Download & install
 
-1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.9.zip** (not the source code ZIP).
+1. Open [Releases](https://github.com/lyopz/Soundboard/releases/latest) and download **Soundboard-Windows-x64-v1.0.10.zip** (not the source code ZIP).
 2. Extract the **whole ZIP** into a folder and double-click **Setup.exe** (or Install.cmd).
 3. Setup copies the app to your profile, creates shortcuts, installs FFmpeg via Windows Package Manager if missing, and downloads the official signed VB-CABLE driver if needed. Approve the vendor administrator prompt and click Install Driver. Restart if requested. Setup never changes your default devices or reboots automatically.
 4. Open **Soundboard** from your Desktop or Start menu. The Windows app is independently produced and not code-signed; verify the release's SHA-256 before installing. The VB-Audio driver is separately signature-checked.
@@ -43,7 +43,7 @@ If the target app follows the Windows default microphone rather than offering a 
 
 ## Controls
 
-- Click a square DJ pad or its printed shortcut to play. Only the active pad lights; every retrigger flashes its own color (for example, slips/impacts yellow and fart effects pink). Preview plays privately. Live mode sends mic and pads to the selected app through the virtual cable; your local monitor hears pads only.
+- Click a square RGB hardware-style pad or its printed shortcut to play. The matrix adapts to the window without scrolling; use PREV/NEXT to navigate banks of up to 64 pads. Assigned keys still work regardless of which bank is visible. Hover a compact pad for its full name and shortcut. Only the active pad lights; every retrigger flashes its own color (for example, slips/impacts yellow and fart effects pink). Preview plays privately. Live mode sends mic and pads to the selected app through the virtual cable; your local monitor hears pads only.
 - **+ ADD AUDIO** imports your own WAV, MP3, FLAC, OGG, M4A, AAC, and Opus clips. Specify start and end times in seconds, up to 180 seconds (3 minutes). FFmpeg is required for most compressed formats.
 - Right click a pad to rename or remove it. Removed audio stays on your own disk; it is not restored by an update.
 - Adjust independent mic, pad, and master volume. PADS supports up to 200% amplification (2× level before the safety limiter); start low and increase gradually to protect listeners. Output and local monitor remain peak-limited.

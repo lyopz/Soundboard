@@ -1,4 +1,4 @@
-import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time, re
+import os, sys, json, wave, queue, shutil, uuid, subprocess, math, threading, webbrowser, time, re, textwrap
 import shared, updater, hotkeys, beat_engine, beat_lab
 from pathlib import Path
 import tkinter as tk
@@ -23,7 +23,9 @@ CHARACTER_PROFILES={
     'E-girl':(1.16,95,2400,1.9,10500,.15,1.8,1.15,.80),
     'Goth Mommy Milkers':(.88,68,195,3.1,6500,.13,2.3,1.42,.82),
 }
-COLORS = ['#ff69c6','#ffdf66','#40e3c0','#59a6ff','#b992ff','#ff975f']
+COLORS = ['#3ce7db','#ff9b46','#bde94d','#b793ff','#ffdf66','#62dfa5','#ff69c6','#6aafff']
+BANK_SIZE=64
+PAD_COLUMNS=8
 def normalize_keybind(value):
     if value is None or not str(value).strip():return None
     parts=[p.strip().upper() for p in str(value).split('+')]
@@ -80,7 +82,7 @@ def pad_color(row):
     if category=='cartoon':return '#40e3c0'
     if category=='nature':return '#59c6ff'
     if category=='reactions':return '#ffdf66'
-    return COLORS[sum(map(ord,row['label']))%len(COLORS)]
+    return COLORS[sum(map(ord,row['id']))%len(COLORS)]
 def shade(hexcolor,amount):
     rgb=[int(hexcolor[i:i+2],16) for i in (1,3,5)]
     return '#'+''.join(f'{max(0,min(255,int(x*amount))):02x}' for x in rgb)
@@ -468,7 +470,7 @@ class Board:
             for k,limit in [('mic_gain',3),('pad_gain',2),('master',1)]:
                 if k in settings:setattr(self.mix,k,min(limit,max(0,float(settings[k]))))
         except Exception:pass
-        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=8;self.pad_size=115;self.resize_job=None;self.tick_job=None;self.closed=False;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None;self.pad_lock=hotkeys.GlobalHotkeys();self.lock_keys={};self.lock_skipped=[]
+        self.route='off';self.padwidgets={};self.current=None;self.pending_pad=None;self.pending_at=0.;self.flash_until=0.;self.flash_seq=0;self.pad_cols=PAD_COLUMNS;self.pad_bank=0;self.pad_size=86;self.pad_available=(1120,430);self.resize_job=None;self.tick_job=None;self.closed=False;self.active_mic='';self.active_output='';self.active_listen='';self.last_label='none';self.staged_update=None;self.pad_lock=hotkeys.GlobalHotkeys();self.lock_keys={};self.lock_skipped=[]
         root.title('Soundboard');root.geometry('1250x850');root.minsize(820,580);root.configure(bg=BG)
         style=ttk.Style();style.theme_use('clam')
         style.configure('TCombobox',fieldbackground='#20202b',background='#242432',foreground=TEXT,arrowcolor=TEXT,bordercolor='#383847')
@@ -477,61 +479,59 @@ class Board:
         except tk.TclError:pass
         root.option_add('*TCombobox*Listbox.background','#20202b')
         root.option_add('*TCombobox*Listbox.foreground',TEXT)
-        self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=22,pady=(18,10))
+        self.top=tk.Frame(root,bg=BG);self.top.pack(fill='x',padx=18,pady=(10,6))
         title=tk.Frame(self.top,bg=BG);title.pack(side='left')
-        tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',28,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
-        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.9',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
+        tk.Label(title,text='SOUNDBOARD',font=('Bahnschrift',24,'bold'),fg=TEXT,bg=BG).pack(anchor='w')
+        tk.Label(title,text='PERFORMANCE MIXER  /  v1.0.10',font=('Consolas',10),fg='#ff4d6d',bg=BG).pack(anchor='w')
         self.status=tk.Label(self.top,text='●  OFFLINE',font=('Consolas',12,'bold'),bg=BG,fg=MUTED);self.status.pack(side='right',padx=6)
         self.lockbtn=self.button(self.top,'PAD LOCK OFF',self.toggle_pad_lock,'#333344')
         self.lockbtn.pack(side='right',padx=6)
         tk.Label(self.top,text='Ctrl+Alt+F11 unlocks',bg=BG,fg=MUTED,font=('Consolas',9)).pack(side='right',padx=4)
         self.beatstatus=tk.Label(self.top,text='',bg=BG,fg='#40e3c0',font=('Consolas',9,'bold'));self.beatstatus.pack(side='right',padx=4)
         style.configure('TNotebook',background=BG,borderwidth=0)
-        style.configure('TNotebook.Tab',background='#232636',foreground=MUTED,padding=(18,7),font=('Consolas',10,'bold'))
+        style.configure('TNotebook.Tab',background='#232636',foreground=MUTED,padding=(18,5),font=('Consolas',10,'bold'))
         style.map('TNotebook.Tab',background=[('selected','#3a4055')],foreground=[('selected',TEXT)])
         self.tabs=ttk.Notebook(root);self.tabs.pack(fill='both',expand=True,padx=12,pady=(0,8))
         self.padpage=tk.Frame(self.tabs,bg=BG);self.beatpage=tk.Frame(self.tabs,bg=BG)
         self.tabs.add(self.padpage,text='SOUNDBOARD');self.tabs.add(self.beatpage,text='BEAT LAB')
-        bar=tk.Frame(self.padpage,bg=PANEL,padx=14,pady=12);bar.pack(fill='x',padx=22,pady=(0,12))
+        bar=tk.Frame(self.padpage,bg=PANEL,padx=10,pady=6);bar.pack(fill='x',padx=12,pady=(4,5))
         self.micvar=tk.StringVar();self.outvar=tk.StringVar()
         for col in (1,3):bar.columnconfigure(col,weight=1)
         self.text(bar,'MIC INPUT',MUTED).grid(row=0,column=0,sticky='w',padx=(0,8))
-        self.micbox=ttk.Combobox(bar,textvariable=self.micvar,state='readonly',width=32);self.micbox.grid(row=0,column=1,sticky='ew')
+        self.micbox=ttk.Combobox(bar,textvariable=self.micvar,state='readonly',width=25);self.micbox.grid(row=0,column=1,sticky='ew')
         self.text(bar,'LISTEN OUT',MUTED).grid(row=0,column=2,padx=(14,8))
-        self.outbox=ttk.Combobox(bar,textvariable=self.outvar,state='readonly',width=32);self.outbox.grid(row=0,column=3,sticky='ew')
+        self.outbox=ttk.Combobox(bar,textvariable=self.outvar,state='readonly',width=25);self.outbox.grid(row=0,column=3,sticky='ew')
         self.button(bar,'↻',self.refresh).grid(row=0,column=4,padx=(8,0))
-        self.button(bar,'PREVIEW',self.preview,'#4262a3').grid(row=1,column=0,columnspan=2,sticky='ew',pady=(12,0),padx=(0,5))
-        self.button(bar,'START LIVE MIC',self.live,'#bd294a').grid(row=1,column=2,columnspan=2,sticky='ew',pady=(12,0),padx=(5,5))
-        self.button(bar,'DISCONNECT',self.disconnect).grid(row=1,column=4,sticky='ew',pady=(12,0))
+        route_controls=tk.Frame(bar,bg=PANEL);route_controls.grid(row=1,column=0,columnspan=5,sticky='ew',pady=(5,0))
+        for label,action,color in [('PREVIEW',self.preview,'#34586b'),('START LIVE MIC',self.live,'#286958'),('DISCONNECT',self.disconnect,'#753243'),('LOCAL TEST',self.local_test,'#34586b'),('AUDIO CHECK',self.diagnostics,'#34586b')]:
+            self.button(route_controls,label,action,color).pack(side='left',fill='x',expand=True,padx=2)
         self.refresh()
         self.micbox.bind('<<ComboboxSelected>>',self.device_changed)
         self.micbox.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
         self.outbox.bind('<<ComboboxSelected>>',self.device_changed)
         self.outbox.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
-        self.button(bar,'LOCAL TEST',self.local_test,'#34586b').grid(row=2,column=0,columnspan=2,sticky='ew',pady=(8,0),padx=(0,5))
-        self.button(bar,'AUDIO CHECK',self.diagnostics,'#34586b').grid(row=2,column=2,columnspan=3,sticky='ew',pady=(8,0))
-        mixbar=tk.Frame(self.padpage,bg=PANEL,padx=12,pady=8);mixbar.pack(fill='x',padx=22,pady=(0,10))
+        mixbar=tk.Frame(self.padpage,bg=PANEL,padx=8,pady=4);mixbar.pack(fill='x',padx=12,pady=(0,5))
         for label,prop in [('MIC BOOST %','mic_gain'),('PADS','pad_gain'),('MASTER','master')]:
             frame=tk.Frame(mixbar,bg=PANEL);frame.pack(side='left',fill='x',expand=True,padx=5)
             self.text(frame,label,MUTED).pack(anchor='w')
-            s=tk.Scale(frame,from_=0,to=(300 if prop=='mic_gain' else 200 if prop=='pad_gain' else 100),orient='horizontal',showvalue=True,bg=PANEL,fg=TEXT,highlightthickness=0,troughcolor='#333342',activebackground='#ff4d6d',sliderrelief='flat',length=128,command=lambda v,p=prop:setattr(self.mix,p,float(v)/100))
+            s=tk.Scale(frame,from_=0,to=(300 if prop=='mic_gain' else 200 if prop=='pad_gain' else 100),orient='horizontal',showvalue=True,bg=PANEL,fg=TEXT,highlightthickness=0,troughcolor='#333342',activebackground='#ff4d6d',sliderrelief='flat',length=92,width=9,sliderlength=16,command=lambda v,p=prop:setattr(self.mix,p,float(v)/100))
             s.set(round(getattr(self.mix,prop)*100));s.pack(fill='x')
-        ef=tk.Frame(mixbar,bg=PANEL);ef.pack(side='left',padx=10)
+        ef=tk.Frame(mixbar,bg=PANEL);ef.pack(side='left',padx=6)
         self.text(ef,'VOICE FX',MUTED).pack(anchor='w')
         self.effect=tk.StringVar(value='Clean')
         self.effectbox=ttk.Combobox(ef,textvariable=self.effect,state='readonly',width=22,values=EFFECTS);self.effectbox.pack();cb=self.effectbox
         cb.bind('<<ComboboxSelected>>',lambda _:self.mix.set_effect(self.effect.get()))
         cb.bind('<FocusIn>',lambda _e:self.unlock_for_edit())
-        self.mutebtn=self.button(ef,'MUTE MIC',self.mute);self.mutebtn.pack(fill='x',pady=(5,0))
+        self.mutebtn=self.button(ef,'MUTE MIC',self.mute);self.mutebtn.pack(fill='x',pady=(2,0))
         meter=tk.Frame(mixbar,bg=PANEL);meter.pack(side='right',padx=5)
         self.meters={}
         for label,prop,color in [('OUTPUT','level','#40cba8'),('PAD','pad_level','#ffdf66'),('MONITOR','monitor_level','#59a6ff')]:
             self.text(meter,label,MUTED).pack(anchor='w')
-            cv=tk.Canvas(meter,width=90,height=9,bg='#262632',highlightthickness=0);cv.pack()
-            fill=cv.create_rectangle(0,0,0,9,fill=color,outline='')
+            cv=tk.Canvas(meter,width=74,height=7,bg='#262632',highlightthickness=0);cv.pack()
+            fill=cv.create_rectangle(0,0,0,7,fill=color,outline='')
             self.meters[prop]=(cv,fill)
-        tools=tk.Frame(self.padpage,bg=BG);tools.pack(fill='x',padx=22,pady=(0,6))
-        self.count=self.text(tools,'',MUTED);self.count.pack(side='left')
+        tools=tk.Frame(self.padpage,bg=BG);tools.pack(fill='x',padx=12,pady=(0,3))
+        self.count=self.text(tools,'',MUTED);self.count.pack(side='left',padx=2)
         self.button(tools,'+ ADD AUDIO',self.add,'#26475b').pack(side='right',padx=4)
         self.update_btn=self.button(tools,'UPDATE',self.update_shared,'#26475b')
         self.update_btn.pack(side='right',padx=4)
@@ -540,16 +540,23 @@ class Board:
         tk.Checkbutton(tools,text='HEAR PADS',variable=self.hear,command=lambda:setattr(self.mix,'monitor_enabled',self.hear.get()),font=('Consolas',10),bg=BG,fg='#40cba8',activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
         self.pin=tk.BooleanVar(value=False)
         tk.Checkbutton(tools,text='PIN WINDOW',variable=self.pin,command=lambda:root.attributes('-topmost',self.pin.get()),font=('Consolas',10),bg=BG,fg=MUTED,activebackground=BG,activeforeground=TEXT,selectcolor=PANEL).pack(side='right',padx=4)
-        self.hint=self.text(self.padpage,'Click to play / right-click to edit pad or keybind / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=23,pady=(0,4))
-        self.health=self.text(self.padpage,'Audio idle',MUTED);self.health.pack(anchor='w',padx=23,pady=(0,7))
-        area=tk.Frame(self.padpage,bg=BG);area.pack(fill='both',expand=True,padx=22,pady=(0,16))
-        self.canvas=tk.Canvas(area,bg=BG,highlightthickness=0)
-        scroll=ttk.Scrollbar(area,command=self.canvas.yview);scroll.pack(side='right',fill='y')
-        self.canvas.pack(side='left',fill='both',expand=True);self.canvas.configure(yscrollcommand=scroll.set)
-        self.grid=tk.Frame(self.canvas,bg=BG);self.win=self.canvas.create_window((0,0),window=self.grid,anchor='nw')
-        self.grid.bind('<Configure>',lambda e:self.canvas.configure(scrollregion=self.canvas.bbox('all')))
-        self.canvas.bind('<Configure>',self.resize_pads)
-        self.canvas.bind_all('<MouseWheel>',self.wheel)
+        self.hint=self.text(self.padpage,'Click to play / right-click to edit pad or keybind / shortcuts while focused',MUTED);self.hint.pack(anchor='w',padx=13,pady=(0,1))
+        self.health=self.text(self.padpage,'Audio idle',MUTED);self.health.pack(anchor='w',padx=13,pady=(0,2))
+        self.chassis=tk.Frame(self.padpage,bg='#10111b',highlightthickness=2,highlightbackground='#333746')
+        self.chassis.pack(fill='both',expand=True,padx=10,pady=(0,6))
+        rail=tk.Frame(self.chassis,bg='#191b28');rail.pack(fill='x',padx=6,pady=(4,0))
+        tk.Label(rail,text='PAD MATRIX',bg='#191b28',fg='#a2a9c0',font=('Consolas',9,'bold')).pack(side='left',padx=5)
+        self.bankstatus=tk.Label(rail,text='',bg='#191b28',fg='#3ce7db',font=('Consolas',9,'bold'))
+        self.bankstatus.pack(side='left',padx=9)
+        self.nextbank=self.button(rail,'NEXT  ›',lambda:self.change_bank(1))
+        self.nextbank.pack(side='right',padx=2)
+        self.prevbank=self.button(rail,'‹  PREV',lambda:self.change_bank(-1))
+        self.prevbank.pack(side='right',padx=2)
+        self.pad_host=tk.Frame(self.chassis,bg='#090b13')
+        self.pad_host.pack(fill='both',expand=True,padx=6,pady=5)
+        self.pad_host.pack_propagate(False)
+        self.grid=tk.Frame(self.pad_host,bg='#090b13');self.grid.pack(expand=True)
+        self.pad_host.bind('<Configure>',self.resize_pads)
         root.bind('<KeyPress>',self.key)
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.draw()
@@ -557,9 +564,9 @@ class Board:
         self.tabs.bind('<<NotebookTabChanged>>',self.tab_changed)
         self.tick()
     def text(self,parent,text,fg=TEXT):
-        return tk.Label(parent,text=text,font=('Consolas',10,'bold'),bg=parent.cget('bg'),fg=fg)
+        return tk.Label(parent,text=text,font=('Consolas',9,'bold'),bg=parent.cget('bg'),fg=fg)
     def button(self,parent,text,fn,color='#2a2a38'):
-        return tk.Button(parent,text=text,command=fn,bg=color,fg=TEXT,activebackground='#575767',activeforeground=TEXT,font=('Consolas',10,'bold'),relief='flat',borderwidth=0,padx=10,pady=6,cursor='hand2')
+        return tk.Button(parent,text=text,command=fn,bg=color,fg=TEXT,activebackground='#575767',activeforeground=TEXT,font=('Consolas',9,'bold'),relief='flat',borderwidth=0,padx=7,pady=4,cursor='hand2')
     def tab_changed(self,_event=None):
         if self.tabs.select()==str(self.beatpage):self.unlock_for_edit()
         # Never change audio route or restart a beat when switching tabs.
@@ -635,7 +642,7 @@ class Board:
         def stream(st):
             return 'active' if st is not None and getattr(st,'active',False) else 'not active'
         info=[
-            'Soundboard 1.0.9 — audio check (no audio is recorded or uploaded)',
+            'Soundboard 1.0.10 — audio check (no audio is recorded or uploaded)',
             f'Route: {self.route} | Mic: {self.active_mic or "none"}',
             f'Active output: {self.active_output or "none"}',
             f'Listening output: {self.active_listen or "none"}',
@@ -698,46 +705,91 @@ class Board:
         self.mix.muted=not self.mix.muted
         self.mix.reset_voice()
         self.mutebtn.config(text='UNMUTE MIC' if self.mix.muted else 'MUTE MIC',bg='#bd294a' if self.mix.muted else '#2a2a38')
-    def wheel(self,e):
-        self.canvas.yview_scroll(-int(e.delta/120),'units')
+    def bank_count(self):
+        return max(1,(len(self.rows)+BANK_SIZE-1)//BANK_SIZE)
+    def visible_rows(self):
+        self.pad_bank=max(0,min(self.pad_bank,self.bank_count()-1))
+        start=self.pad_bank*BANK_SIZE
+        return self.rows[start:start+BANK_SIZE]
+    def change_bank(self,delta):
+        self.pad_bank=max(0,min(self.bank_count()-1,self.pad_bank+delta));self.draw()
+    def layout_pads(self):
+        count=len(self.visible_rows())
+        nrows=8 if self.bank_count()>1 else max(4,(count+PAD_COLUMNS-1)//PAD_COLUMNS)
+        w,h=self.pad_available
+        # Thick gutters and square keys; both dimensions bound size.
+        self.pad_size=max(13,min(112,(w-PAD_COLUMNS*6-8)//PAD_COLUMNS,(h-nrows*6-8)//nrows))
+        return nrows
     def resize_pads(self,e):
         if self.closed:return
-        self.canvas.itemconfigure(self.win,width=e.width)
-        cols=max(5,min(8,e.width//123))
-        size=max(86,(e.width-cols*8-8)//cols)
-        if (cols,size)!=(self.pad_cols,self.pad_size):
-            self.pad_cols=cols;self.pad_size=size
+        if e.width<80 or e.height<60:return
+        old=self.pad_size;self.pad_available=(e.width,e.height);self.layout_pads()
+        if self.pad_size!=old:
             if self.resize_job:self.root.after_cancel(self.resize_job)
-            self.resize_job=self.root.after(100,self.draw)
+            self.resize_job=self.root.after(85,self.draw)
+    def pad_hover(self,row,index):
+        if self.mix.active_id is None:
+            self.hint.config(text=f'{index:02} / {row["label"]} / {row["seconds"]:.1f}s / {valid_keybind(row) or "unbound"}')
     def draw(self):
         if self.closed:return
         if self.resize_job is not None:
             try:self.root.after_cancel(self.resize_job)
             except tk.TclError:pass
         self.resize_job=None
+        visible=self.visible_rows();nrows=self.layout_pads();s=self.pad_size
         for child in self.grid.winfo_children():child.destroy()
-        self.padwidgets={}; cols=self.pad_cols;s=self.pad_size
-        for c in range(8):self.grid.columnconfigure(c,weight=1 if c<cols else 0,uniform='pad' if c<cols else '')
-        for i,row in enumerate(self.rows):
-            ident=row['id'];color=pad_color(row)
-            cv=tk.Canvas(self.grid,width=s,height=s,bg='#0d0d15',highlightthickness=0,cursor='hand2')
-            cv.grid(row=i//cols,column=i%cols,padx=4,pady=4,sticky='n')
-            cv.create_rectangle(2,3,s-2,s-2,fill='#05050b',outline='#242533',width=2,tags='shadow')
-            cv.create_polygon(8,3,s-8,3,s-3,8,s-3,s-8,s-8,s-3,8,s-3,3,s-8,3,8,
-                              fill='#262735',outline='#3b3d50',width=2,tags='rim')
-            cv.create_rectangle(8,8,s-8,s-10,fill='#20212e',outline='#2c2d3b',width=1,tags='face')
-            cv.create_line(11,11,s-11,11,fill='#46485a',width=2,tags='bevel')
-            cv.create_line(11,s-12,s-11,s-12,fill='#0b0b15',width=2,tags='bottom')
-            cv.create_rectangle(s-24,17,s-13,23,fill='#353646',outline='',tags='led')
+        self.padwidgets={}
+        for c in range(PAD_COLUMNS):self.grid.columnconfigure(c,weight=0,uniform='pad')
+        for i in range(nrows*PAD_COLUMNS):
+            row=visible[i] if i<len(visible) else None
+            cv=tk.Canvas(self.grid,width=s,height=s,bg='#090b13',highlightthickness=0,cursor='hand2' if row else 'arrow')
+            cv.grid(row=i//PAD_COLUMNS,column=i%PAD_COLUMNS,padx=3,pady=3)
+            b=max(2,min(8,s//12));edge=max(1,b//2)
+            cv.create_rectangle(1,2,s-1,s-1,fill='#04050a',outline='#222536',width=1,tags='shadow')
+            cv.create_polygon(b,1,s-b,1,s-1,b,s-1,s-b,s-b,s-1,b,s-1,1,s-b,1,b,
+                              fill='#282c3d',outline='#44495e',width=edge,tags='rim')
+            cv.create_rectangle(b+1,b+1,s-b-1,s-b-2,fill='#202333',outline='#292c3e',width=1,tags='face')
+            cv.create_line(b+2,b+2,s-b-2,b+2,fill='#4a4f63',width=1,tags='bevel')
+            cv.create_line(b+2,s-b-3,s-b-2,s-b-3,fill='#090b15',width=1,tags='bottom')
+            if row is None:
+                cv.itemconfigure('rim',fill='#20222e',outline='#34394d')
+                cv.itemconfigure('face',fill='#171925',outline='#292c3e')
+                cv.itemconfigure('bevel',fill='#303345')
+                continue
+            ident=row['id'];color=pad_color(row);index=self.pad_bank*BANK_SIZE+i+1
             shortcut=compact_keybind(valid_keybind(row))
-            cv.create_text(14,18,text=f'{i+1:02}',font=('Consolas',8,'bold'),fill='#a8a8bc',anchor='w',tags='number')
-            cv.create_text(s/2,s*.27,text=shortcut,font=('Consolas',max(7,min(10,(s-16)//max(1,len(shortcut)))),'bold'),fill='#a8a8bc',tags='hotkey')
-            cv.create_text(s/2,s*.56,text=(row['label'] if len(row['label'])<=42 else row['label'][:39]+'...'),font=('Bahnschrift',max(10,min(14,s//10)),'bold'),fill='#dadbe9',width=s-21,justify='center',tags='label')
-            cv.create_text(s/2,s-23,text=f'{row["seconds"]:.1f}s',font=('Consolas',8),fill='#818399',tags='duration')
+            # A colored but dim edge LED identifies the pad's own RGB color.
+            led=max(2,s//15);cv.create_rectangle(s-b-led*2-2,b+5,s-b-2,b+5+led,fill=shade(color,.34),outline='',tags='led')
+            if s>=65:
+                cv.create_text(b+6,b+10,text=f'{index:02}',font=('Consolas',8,'bold'),fill='#a8a8bc',anchor='w',tags='number')
+                cv.create_text(s/2,s*.24,text=shortcut,font=('Consolas',max(7,min(10,(s-16)//max(1,len(shortcut)))),'bold'),fill='#a8a8bc',tags='hotkey')
+                font_size=max(9,min(13,s//10))
+                chars=max(5,(s-2*b-7)//max(5,round(font_size*.61)))
+                wrapped=textwrap.wrap(row['label'],width=chars,break_long_words=True) or ['']
+                if len(wrapped)>2:wrapped=wrapped[:2];wrapped[1]=wrapped[1][:max(1,chars-1)]+'…'
+                cv.create_text(s/2,s*.55,text='\n'.join(wrapped),font=('Bahnschrift',font_size,'bold'),fill='#dadbe9',justify='center',tags='label')
+                cv.create_text(s/2,s-b-10,text=f'{row["seconds"]:.1f}s',font=('Consolas',7),fill='#818399',tags='duration')
+            elif s>=36:
+                key=shortcut if len(shortcut)<=7 else shortcut[:6]+'…'
+                cv.create_text(s/2,s*.28,text=key,font=('Consolas',7,'bold'),fill='#a8a8bc',tags='hotkey')
+                chars=max(4,(s-7)//5)
+                label=row['label'] if len(row['label'])<=chars else row['label'][:chars-1]+'…'
+                cv.create_text(s/2,s*.64,text=label,font=('Bahnschrift',8,'bold'),fill='#dadbe9',width=s-4,justify='center',tags='label')
+            else:
+                # Extra-large banks on a short screen: compact index/key, full text on hover.
+                key=shortcut if len(shortcut)<=3 else f'{index:02}'
+                cv.create_text(s/2,s/2,text=key,font=('Consolas',7,'bold'),fill='#dadbe9',tags='hotkey')
             cv.bind('<Button-1>',lambda e,r=row:self.hit_mouse(e,r))
             cv.bind('<Button-3>',lambda e,r=row:self.context(e,r))
+            cv.bind('<Enter>',lambda _e,r=row,i=index:self.pad_hover(r,i))
             self.padwidgets[ident]=(cv,color,None)
-        self.count.config(text=f'{len(self.rows):02} PADS  /  BANK A')
+        banks=self.bank_count()
+        self.count.config(text=f'{len(self.rows):02} PADS')
+        start=self.pad_bank*BANK_SIZE+1 if visible else 0
+        end=self.pad_bank*BANK_SIZE+len(visible) if visible else 0
+        self.bankstatus.config(text=f'BANK {self.pad_bank+1:02}/{banks:02}   /   {start:02}–{end:02}')
+        self.prevbank.config(state='normal' if self.pad_bank>0 else 'disabled')
+        self.nextbank.config(state='normal' if self.pad_bank+1<banks else 'disabled')
         self.paint_states()
     def paint_pad(self,ident,active,flash=False):
         if ident not in self.padwidgets:return
@@ -746,19 +798,19 @@ class Board:
         if state==old:return
         self.padwidgets[ident]=(cv,color,state)
         if active:
-            cv.itemconfigure('rim',fill=shade(color,.48),outline=color,width=3)
-            cv.itemconfigure('face',fill=shade(color,1.0 if flash==1 else .72) if flash else shade(color,.32),outline=color)
+            cv.itemconfigure('rim',fill=shade(color,.60),outline=color,width=2)
+            cv.itemconfigure('face',fill=shade(color,1.0 if flash==1 else .77) if flash else shade(color,.66),outline=color)
             cv.itemconfigure('led',fill='#ffffff' if flash else color)
             cv.itemconfigure('bevel',fill='#ffffff' if flash else color)
-            cv.itemconfigure('label',fill='#111018' if flash else '#ffffff')
-            cv.itemconfigure('hotkey',fill='#111018' if flash else '#f9f7fd')
-            cv.itemconfigure('number',fill='#111018' if flash else '#f9f7fd')
-            cv.itemconfigure('duration',fill='#111018' if flash else '#f9f7fd')
+            cv.itemconfigure('label',fill='#111018')
+            cv.itemconfigure('hotkey',fill='#111018')
+            cv.itemconfigure('number',fill='#111018')
+            cv.itemconfigure('duration',fill='#111018')
         else:
-            cv.itemconfigure('rim',fill='#262735',outline='#3b3d50',width=2)
-            cv.itemconfigure('face',fill='#20212e',outline='#2c2d3b')
-            cv.itemconfigure('led',fill='#353646')
-            cv.itemconfigure('bevel',fill='#46485a')
+            cv.itemconfigure('rim',fill='#282c3d',outline='#44495e',width=1)
+            cv.itemconfigure('face',fill='#202333',outline='#292c3e')
+            cv.itemconfigure('led',fill=shade(color,.34))
+            cv.itemconfigure('bevel',fill='#4a4f63')
             cv.itemconfigure('label',fill='#dadbe9')
             cv.itemconfigure('hotkey',fill='#a8a8bc')
             cv.itemconfigure('number',fill='#a8a8bc')
@@ -787,6 +839,7 @@ class Board:
 
             peak,rms=self.mix.play(ident,self.buffers[ident]);self.last_label=row['label']
             hint=f'NOW PLAYING / {row["label"]} / {len(self.buffers[ident])/RATE:.2f}s'
+            if ident not in self.padwidgets:hint+=f' / BANK {self.rows.index(row)//BANK_SIZE+1:02}'
             if self.mix.pad_gain<.025 or self.mix.master<.025:hint+=' / Raise PADS or MASTER: volume is very low!'
             elif rms<.001:hint+=' / Source is nearly silent: re-import the original or trim again.'
             self.hint.config(text=hint)
@@ -947,7 +1000,7 @@ class Board:
         if self.lock_keys and self.root.grab_current() is not None:self.unlock_for_edit()
         self.paint_states()
         m=self.mix
-        for prop,(cv,fill) in self.meters.items():cv.coords(fill,0,0,meter_width(getattr(m,prop)),9)
+        for prop,(cv,fill) in self.meters.items():cv.coords(fill,0,0,meter_width(getattr(m,prop),74),7)
         if self.route=='live':
             monitor='OFF' if not m.monitor_enabled else ('READY' if m.monitor is not None else 'UNAVAILABLE')
             health=f'LIVE / MONITOR {monitor} / PADS {m.pad_gain*100:.0f}% / MASTER {m.master*100:.0f}%'
